@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher mark: an instrument dial, not an illustration. Black field, one
+     cyan vital arc, one amber tick. No gradient, no glow. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#000000"
+        android:pathData="M0,0h108v108h-108z" />
+    <path
+        android:strokeColor="#1D1D22"
+        android:strokeWidth="2"
+        android:pathData="M16,54h76M54,16v76" />
+    <path
+        android:strokeColor="#22D3EE"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:pathData="M18,60c6,0 6,-14 12,-14s6,22 12,22 6,-30 12,-30 6,22 12,22 6,-14 12,-14 6,8 10,8" />
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M52,14h4v6h-4z" />
+</vector>

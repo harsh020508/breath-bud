@@ -1,0 +1,131 @@
+name: BreathBud CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  rust:
+    name: Rust Core, FFI & WASM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Rust workspace tests (release)
+        run: cargo test --workspace --release
+      - name: Check breathbud-wasm build
+        run: cargo build -p breathbud-wasm --target wasm32-unknown-unknown --release
+
+  web:
+    name: Web PWA
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build WASM for web
+        working-directory: .
+        run: |
+          cargo build -p breathbud-wasm --target wasm32-unknown-unknown --release
+          mkdir -p web/public/wasm
+          cp target/wasm32-unknown-unknown/release/breathbud_wasm.wasm web/public/wasm/breathbud_wasm.wasm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+        env:
+          BREATHBUD_SKIP_WASM: "1"
+
+  worker:
+    name: Cloudflare Worker Relay
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloudflare-worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: cloudflare-worker/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  python:
+    name: Python DSP & HeAR Service
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy pytest fastapi httpx
+      - name: Run Python tests
+        run: pytest bench/test_dsp.py hear-service/test_service.py
+
+  android:
+    name: Android Native (NDK + Lint + Tests + APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Install NDK & CMake
+        run: sdkmanager --install "ndk;27.2.12479018" "cmake;3.22.1" "platforms;android-36" "build-tools;35.0.0"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - name: Build Rust FFI .so libraries & stage assets
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+        run: |
+          chmod +x android/scripts/build_rust_android.sh
+          ./android/scripts/build_rust_android.sh
+      - name: Run Android Lint, Unit Tests, AndroidTest Compile & Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:lintDebug :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin :app:assembleDebug
+
+  privacy-audit:
+    name: Zero-Audio-Storage Privacy Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run static zero-audio-storage audit
+        run: |
+          python -c "
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, 'bench')
+          import evaluate_suite
+          res = evaluate_suite.run_privacy_audit()
+          print('Privacy audit:', res)
+          sys.exit(0 if res['pass'] else 1)
+          "

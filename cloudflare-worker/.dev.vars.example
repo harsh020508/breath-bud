@@ -1,0 +1,9 @@
+# Local worker secrets for `wrangler dev`. Copy to `.dev.vars` and fill.
+VAPID_PUBLIC_KEY=
+VAPID_PRIVATE_KEY=
+VAPID_SUBJECT=mailto:care@breathbud.app
+
+# Optional server-side fallbacks.
+NTFY_TOPIC=
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_CHAT_ID=

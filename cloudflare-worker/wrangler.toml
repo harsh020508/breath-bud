@@ -1,0 +1,18 @@
+name = "breathbud-relay"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+# Free-tier deploy: `npx wrangler deploy`.
+# Secrets (never commit real values):
+#   npx wrangler secret put VAPID_PUBLIC_KEY
+#   npx wrangler secret put VAPID_PRIVATE_KEY
+#   npx wrangler secret put VAPID_SUBJECT
+#   npx wrangler secret put NTFY_TOPIC            # optional server-side fallback
+#   npx wrangler secret put TELEGRAM_BOT_TOKEN    # optional server-side fallback
+#   npx wrangler secret put TELEGRAM_CHAT_ID
+
+[vars]
+ALLOWED_ORIGIN = "*"
+VAPID_SUBJECT = "mailto:care@breathbud.app"
+MAX_ALERTS_PER_HOUR = "10"

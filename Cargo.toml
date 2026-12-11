@@ -1,0 +1,7 @@
+[workspace]
+members = ["crates/breathbud-core", "crates/breathbud-wasm", "crates/breathbud-ffi"]
+resolver = "2"
+
+[profile.release]
+opt-level = 3
+lto = true

@@ -1,0 +1,9 @@
+# BreathBud HeAR verifier runtime.
+# The service degrades to HEAR_BACKEND=unavailable if any of the ML extras are
+# missing, so a core-only install still answers /health honestly.
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.30,<1.0
+numpy>=1.26,<3.0
+torch>=2.2
+transformers>=4.40
+safetensors>=0.4

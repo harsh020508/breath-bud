@@ -1,0 +1,13 @@
+[package]
+name = "breathbud-ffi"
+version = "0.1.0"
+edition = "2021"
+description = "Stage 6 zero-allocation C ABI around breathbud-core for Android Oboe/JNI"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "breathbud_ffi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+breathbud-core = { path = "../breathbud-core" }

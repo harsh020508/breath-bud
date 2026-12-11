@@ -1,0 +1,73 @@
+name: BreathBud Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build PWA & Android Release Artifacts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+      - name: Install NDK & CMake
+        run: sdkmanager --install "ndk;27.2.12479018" "cmake;3.22.1" "platforms;android-36" "build-tools;35.0.0"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown,aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build Web PWA dist
+        run: |
+          cargo build -p breathbud-wasm --target wasm32-unknown-unknown --release
+          mkdir -p web/public/wasm
+          cp target/wasm32-unknown-unknown/release/breathbud_wasm.wasm web/public/wasm/breathbud_wasm.wasm
+          cd web && npm ci && BREATHBUD_SKIP_WASM=1 npm run build
+          tar -czf ../breathbud-pwa-dist.tar.gz -C dist .
+
+      - name: Build Rust FFI .so libraries & stage assets
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+        run: |
+          chmod +x android/scripts/build_rust_android.sh
+          ./android/scripts/build_rust_android.sh
+
+      - name: Build Android Release APKs (ABI splits + Universal)
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease
+
+      - name: Collect release artifacts & SHA256SUMS
+        run: |
+          mkdir -p release-artifacts
+          cp breathbud-pwa-dist.tar.gz release-artifacts/
+          cp android/app/build/outputs/apk/release/*.apk release-artifacts/
+          (cd release-artifacts && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-artifacts
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-artifacts/*
+          generate_release_notes: true

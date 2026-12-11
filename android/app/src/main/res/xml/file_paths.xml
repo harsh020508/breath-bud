@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Only generated report PDFs and alert PNGs live here. Audio is never
+         written to any of these directories. -->
+    <cache-path name="reports" path="reports/" />
+    <cache-path name="alerts" path="alerts/" />
+</paths>

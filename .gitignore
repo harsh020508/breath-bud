@@ -1,0 +1,45 @@
+# Rust & Build Artifacts
+target/
+**/*.rs.bk
+
+# Python
+bench/.venv/
+bench/__pycache__/
+hear-service/.venv/
+hear-service/__pycache__/
+**/__pycache__/
+.pytest_cache/
+bench/reports/automated_scorecard.json
+
+# Web & Worker
+web/node_modules/
+web/dist/
+web/public/wasm/
+web/public/worklet/
+web/public/icons/
+web/public/mediapipe/
+cloudflare-worker/node_modules/
+cloudflare-worker/.wrangler/
+
+# Android
+android/.gradle/
+android/.kotlin/
+android/.cxx/
+android/app/.cxx/
+**/.cxx/
+android/app/build/
+android/build/
+android/local.properties
+android/app/src/main/jniLibs/
+android/app/src/main/assets/yamnet.tflite
+*.iml
+.idea/
+
+# Secrets & Keystores (NEVER commit)
+*.jks
+*.keystore
+keystore.properties
+android/keystore.properties
+.env
+.env.*
+.dev.vars

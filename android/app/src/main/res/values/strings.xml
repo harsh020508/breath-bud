@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BreathBud</string>
+    <string name="notification_channel_monitor">Overnight sentinel</string>
+    <string name="notification_channel_alerts">Caregiver alerts</string>
+    <string name="notification_monitor_title">BreathBud is watching</string>
+    <string name="notification_monitor_text">Sonar sentinel active. Raw audio stays in RAM.</string>
+    <string name="notification_alert_title">BreathBud alert</string>
+    <string name="tts_ok_english">Are you okay? Say yes, move, or tap the screen.</string>
+    <string name="tts_ok_hindi">क्या आप ठीक हैं? हाँ कहिए, हिलिए, या स्क्रीन छूइए।</string>
+    <string name="action_acknowledge">I am okay</string>
+    <string name="action_end_night">End night</string>
+    <string name="action_start_night">Start night</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="privacy_zero_bytes">0 bytes audio saved</string>
+    <string name="disclaimer">BreathBud is a safety aid, not a diagnostic device. Call emergency services if unsure.</string>
+</resources>

@@ -1,0 +1,3 @@
+# Cloudflare Pages / Netlify: every client route is the same SPA shell.
+# /watch/<pair_code> and /report/<share_token> are resolved by main.tsx.
+/*    /index.html   200
