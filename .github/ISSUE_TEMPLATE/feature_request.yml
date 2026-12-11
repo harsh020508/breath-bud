@@ -1,0 +1,19 @@
+name: Feature Request
+description: Propose an enhancement or hardware profile addition
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Goal
+      placeholder: Clearly describe what you want to solve or improve.
+    validations:
+      required: true
+  - type: textarea
+    id: invariants
+    attributes:
+      label: Privacy & Real-Time Impact
+      description: Confirm how this preserves 0-byte audio storage and zero-allocation audio callbacks.
+    validations:
+      required: true

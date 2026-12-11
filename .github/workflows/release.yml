@@ -20,9 +20,14 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
-      - name: Install NDK & CMake
-        run: sdkmanager --install "ndk;27.2.12479018" "cmake;3.22.1" "platforms;android-36" "build-tools;35.0.0"
+      - name: Configure Android SDK (NDK + CMake)
+        run: |
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)
+          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platform-tools" "platforms;android-36" "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.2.12479018"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -43,7 +48,7 @@ jobs:
           mkdir -p web/public/wasm
           cp target/wasm32-unknown-unknown/release/breathbud_wasm.wasm web/public/wasm/breathbud_wasm.wasm
           cd web && npm ci && BREATHBUD_SKIP_WASM=1 npm run build
-          tar -czf ../breathbud-pwa-dist.tar.gz -C dist .
+          tar -czf "../breathbud-${GITHUB_REF_NAME}-pwa-dist.tar.gz" -C dist .
 
       - name: Build Rust FFI .so libraries & stage assets
         env:
@@ -52,22 +57,54 @@ jobs:
           chmod +x android/scripts/build_rust_android.sh
           ./android/scripts/build_rust_android.sh
 
-      - name: Build Android Release APKs (ABI splits + Universal)
+      - name: Optional Android release keystore setup
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > android/release.keystore
+            {
+              echo "storeFile=release.keystore"
+              echo "storePassword=$STORE_PASS"
+              echo "keyAlias=$KEY_ALIAS"
+              echo "keyPassword=$KEY_PASS"
+            } > android/keystore.properties
+            echo "Configured release keystore signing."
+          else
+            echo "ANDROID_KEYSTORE_BASE64 secret not set; building unsigned release + sideloadable debug preview APKs."
+          fi
+
+      - name: Build Android APKs (Debug Sideload + Release ABI Splits & Universal)
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleRelease
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+
+      - name: Clean temporary release keystore if created
+        if: always()
+        run: rm -f android/release.keystore android/keystore.properties
 
       - name: Collect release artifacts & SHA256SUMS
         run: |
           mkdir -p release-artifacts
-          cp breathbud-pwa-dist.tar.gz release-artifacts/
-          cp android/app/build/outputs/apk/release/*.apk release-artifacts/
+          cp breathbud-${GITHUB_REF_NAME}-pwa-dist.tar.gz release-artifacts/
+          cp crates/breathbud-ffi/include/breathbud_ffi.h release-artifacts/
+          cp bench/reports/automated_scorecard.md "release-artifacts/breathbud-${GITHUB_REF_NAME}-scorecard.md"
+          for apk in android/app/build/outputs/apk/release/*.apk; do
+            base=$(basename "$apk")
+            cp "$apk" "release-artifacts/breathbud-${GITHUB_REF_NAME}-${base#app-}"
+          done
+          cp android/app/build/outputs/apk/debug/app-arm64-v8a-debug.apk "release-artifacts/breathbud-${GITHUB_REF_NAME}-arm64-v8a-sideload.apk"
+          cp android/app/build/outputs/apk/debug/app-universal-debug.apk "release-artifacts/breathbud-${GITHUB_REF_NAME}-universal-sideload.apk"
           (cd release-artifacts && sha256sum * > SHA256SUMS.txt)
           ls -lh release-artifacts
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          name: "BreathBud ${GITHUB_REF_NAME}"
           files: release-artifacts/*
           generate_release_notes: true

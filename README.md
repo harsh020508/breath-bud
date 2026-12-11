@@ -1,4 +1,8 @@
-# BreathBud
+# BreathBud (`v1.0.0`)
+
+[![BreathBud CI](https://github.com/harsh020508/breath-bud/actions/workflows/ci.yml/badge.svg)](https://github.com/harsh020508/breath-bud/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/harsh020508/breath-bud?display_name=tag)](https://github.com/harsh020508/breath-bud/releases)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 
 **Non-contact, privacy-first nocturnal respiratory monitor and caregiver alert system.**
 
@@ -14,7 +18,7 @@ BreathBud turns a bedside smartphone or laptop into a continuous active-sonar + 
    - Pure-Rust, zero-heap-allocation DSP core (`48,000 Hz` primary, `44,100 Hz` fallback).
    - **Mode A (`LuckyChirp`):** `18.2–20.5 kHz` (or `17.5–19.5 kHz` at 44.1 kHz) pulsed compression FMCW.
    - **Mode B (`BreathJunior`):** `6–16 kHz` deterministic band-limited white noise for infants, pets, hearing aids, or budget mics that roll off above 16 kHz.
-   - Analytic IQ matched filter, sub-bin `k0` direct-path alignment, slow-time MTI clutter rejection (cancels ceiling fans and walls), LM/PCA arc centering, age-stratified 4th-order Butterworth bandpass, Hilbert phase-memory instability (`ΔΦ`), dual-zone paradoxical correlation (`r`), SQI, and a 6-state fault-tolerant sentinel (`CALIBRATING`, `MONITORING`, `MOTION_PAUSE`, `BED_EMPTY`, `SENSOR_FAULT`, `TIERED_ESCALATION`).
+   - Analytic IQ matched filter, sub-bin `k0` direct-path alignment, slow-time MTI clutter rejection (cancels ceiling fans and walls), LM/PCA arc centering, age-stratified 4th-order Butterworth bandpass, Hilbert phase-memory instability (`ΔΦ`), dual-zone paradoxical correlation (`r`), SQI, BCG, and a 6-state fault-tolerant sentinel (`CALIBRATING`, `MONITORING`, `MOTION_PAUSE`, `BED_EMPTY`, `SENSOR_FAULT`, `TIERED_ESCALATION`).
 2. **Passive Bioacoustics (`0–4 kHz`):**
    - Local `YAMNet` + deterministic pre-filters (Speech/Music Gate, O2 concentrator `<80 ms` impulse masker, CPAP `4–7.5 kHz` hiss leak detector, `200–1200 Hz` wheeze corroborator, OSA snore-dropout tracker).
    - Optional Tier 2 `Google HeAR` microservice (`hear-service/`): triggered **only** on local anomaly with a 15 s cooldown and 2.5 s circuit breaker.
@@ -28,55 +32,83 @@ BreathBud turns a bedside smartphone or laptop into a continuous active-sonar + 
 
 ---
 
-## Repository Layout
+## Releases & Downloads
 
-| Directory | Purpose |
-|---|---|
-| `crates/breathbud-core` | Pure-Rust DSP & 6-state sentinel (`wasm32`-clean, 0 heap allocs/frame) |
-| `crates/breathbud-wasm` | Zero-glue `extern "C"` WASM ABI for the Web AudioWorklet |
-| `crates/breathbud-ffi` | Zero-allocation C-ABI + header for Android Oboe/JNI |
-| `web/` | React 18 + Vite 6 + TypeScript PWA (OLED Night Clock, Engineering Dashboard, Watch/Report views) |
-| `android/` | Native Android Kotlin + Jetpack Compose + Google Oboe C++ Foreground Service app |
-| `cloudflare-worker/` | Stateless alert relay (VAPID Web Push, `ntfy.sh`, Telegram) |
-| `supabase/` | Postgres + RLS migrations (`001_init.sql`, `002_relax_share_token.sql`) |
-| `hear-service/` | Optional stateless FastAPI `Google HeAR` verifier (`POST /verify-audio`) |
-| `ml-offline/` | Offline Coswara + ICBHI 2017 linear-head trainer for `hear-service/` |
-| `bench/` | Stage 1 acoustic bench, Stage 7 6-gate validation suite & hardware runbook |
+Prebuilt artifacts for every tagged version are published on [**GitHub Releases**](https://github.com/harsh020508/breath-bud/releases):
+
+- **Android Sideload Preview APK:** `breathbud-v*-arm64-v8a-sideload.apk` (or `universal-sideload.apk`)
+- **Android R8 Release APKs (ABI splits + Universal):** `breathbud-v*-arm64-v8a-release-*.apk`, `armeabi-v7a`, `x86_64`, `universal`
+- **Web PWA Static Bundle:** `breathbud-v*-pwa-dist.tar.gz` (ready to deploy on Cloudflare Pages or any static HTTPS host)
+- **Checksums & Native Header:** `SHA256SUMS.txt`, `breathbud_ffi.h`, and `automated_scorecard.md`
 
 ---
 
-## Quickstart
+## Repository Layout (`v1.0.0`)
+
+| Directory | Version | Purpose |
+|---|---|---|
+| [`crates/breathbud-core`](crates/breathbud-core) | `1.0.0` | Pure-Rust DSP & 6-state sentinel (`wasm32`-clean, 0 heap allocs/frame) |
+| [`crates/breathbud-wasm`](crates/breathbud-wasm) | `1.0.0` | Zero-glue `extern "C"` WASM ABI for the Web AudioWorklet |
+| [`crates/breathbud-ffi`](crates/breathbud-ffi) | `1.0.0` | Zero-allocation C-ABI + header (`bb_ffi_prime_tx` etc.) for Android Oboe/JNI |
+| [`web/`](web) | `1.0.0` | React 18 + Vite 6 + TypeScript PWA (OLED Night Clock, Engineering Dashboard, Watch/Report views) |
+| [`android/`](android) | `1.0.0` (`versionCode 10`) | Native Android Kotlin + Jetpack Compose + Google Oboe C++ Foreground Service app |
+| [`cloudflare-worker/`](cloudflare-worker) | `1.0.0` | Stateless alert relay (VAPID Web Push, `ntfy.sh`, Telegram) |
+| [`supabase/`](supabase) | — | Postgres + RLS migrations (`001_init.sql`, `002_relax_share_token.sql`) |
+| [`hear-service/`](hear-service) | `1.0.0` | Optional stateless FastAPI `Google HeAR` verifier (`POST /verify-audio`) |
+| [`ml-offline/`](ml-offline) | — | Offline Coswara + ICBHI 2017 linear-head trainer for `hear-service/` |
+| [`bench/`](bench) | — | Stage 1 acoustic bench, Stage 7 6-gate validation suite & hardware runbook |
+
+---
+
+## Team Quickstart & Build Commands
+
+Teammates cloning for the first time should also read **[CONTRIBUTING.md](CONTRIBUTING.md)** and **[SECURITY.md](SECURITY.md)**.
 
 ### 1. Rust Core & Validation Suite (6 Gates + 8-Hour Soak)
 ```powershell
 # Windows host (GNU toolchain)
 cargo +stable-x86_64-pc-windows-gnu test --workspace --release
 
+# macOS / Linux
+cargo test --workspace --release
+
 # Run the automated 6-gate DSP + 1,350,000-frame soak + privacy audit
-bench\.venv\Scripts\python.exe bench\evaluate_suite.py --automated
+python bench/evaluate_suite.py --automated
 ```
 
 ### 2. Web PWA
 ```bash
 cd web
 npm ci
+npm run typecheck
 npm test
 npm run build
 ```
 
 ### 3. Native Android APK
 ```powershell
-# 1. Build native .so libraries & stage yamnet.tflite
+# Windows: build native .so libraries & stage yamnet.tflite
 powershell -ExecutionPolicy Bypass -File .\android\scripts\build_rust_android.ps1
 
-# 2. Run Lint, Unit Tests, Debug & Release (ABI-split) APKs
-cd android
-.\gradlew.bat :app:lintDebug :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin :app:assembleDebug :app:assembleRelease
-```
-To sign release APKs locally, copy `android/keystore.properties.example` to `android/keystore.properties` (gitignored) and provide your `.jks` keystore credentials.
+# macOS / Linux:
+./android/scripts/build_rust_android.sh
 
-### 4. Physical Hardware Validation
-See [bench/HARDWARE_TEST_RUNBOOK.md](bench/HARDWARE_TEST_RUNBOOK.md) for step-by-step laptop + Android `adb` overnight validation, then record your results with:
-```powershell
-bench\.venv\Scripts\python.exe bench\evaluate_suite.py --live-checklist
+# Run Lint, Unit Tests, AndroidTest Compile, Debug & Release APKs
+cd android
+./gradlew :app:lintDebug :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin :app:assembleDebug :app:assembleRelease
 ```
+All-in-one Windows launcher: `.\breathbud.ps1 test | web | install | sweep`.
+
+To sign release APKs locally, copy `android/keystore.properties.example` to `android/keystore.properties` (gitignored) and provide your `.jks` keystore credentials. For automated release signing in CI, add `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` to GitHub Repository Secrets.
+
+### 4. Cloud Relay Deployment ($0 Free Tier)
+1. **Supabase:** Create a free project and run `supabase/migrations/001_init.sql` then `supabase/migrations/002_relax_share_token.sql`.
+2. **Cloudflare Worker (`cloudflare-worker/`):** Run `npx wrangler deploy` and set secrets `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `ALLOWED_ORIGIN` (optional `NTFY_TOPIC` / Telegram secrets).
+3. **Cloudflare Pages (`web/`):** Deploy `web/dist` with env vars `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_WORKER_URL`, `VITE_VAPID_PUBLIC_KEY`.
+4. **Physical Hardware Test:** Follow [bench/HARDWARE_TEST_RUNBOOK.md](bench/HARDWARE_TEST_RUNBOOK.md) and record trials with `evaluate_suite.py --live-checklist`.
+
+---
+
+## License
+
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

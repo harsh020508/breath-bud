@@ -1,0 +1,43 @@
+name: Bug Report
+description: Report a DSP, Android Oboe, Web PWA, or Caregiver Relay issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Android App / Oboe C++
+        - Web PWA / AudioWorklet
+        - Rust Core / WASM / FFI
+        - Cloudflare Worker / Supabase Relay
+        - Google HeAR Service
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device & OS / Browser
+      placeholder: "e.g. OnePlus 12 (Android 15) / Chrome 131 on Windows 11"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App Version / Commit
+      placeholder: "e.g. v1.0.0"
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Calibration / Telemetry Details (No Raw Audio)
+      description: Share Oboe preset (`UNPROCESSED`/`VOICE_RECOGNITION`/`GENERIC`), sample rate (`48k`/`44.1k`), SNR, SQI, or logcat stack trace.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
