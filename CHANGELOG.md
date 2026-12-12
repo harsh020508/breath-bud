@@ -2,6 +2,23 @@
 
 All notable changes to BreathBud are documented in this file.
 
+## [1.0.1] - 2026-12-12
+
+Hardening release addressing 43 defects uncovered across two adversarial audit-and-fix cycles.
+
+### Fixed
+- **Android Native & Oboe Engine (`oboe_engine.cpp`, `jni_api.cpp`, `SonarBandPlanner.kt`, `MonitorRuntime.kt`, `CalibrationScreen.kt`):**
+  - Routed `onAudioReady` deterministically by `stream->getDirection()` + atomic input pointer instead of racing `inputStream_.get()` during `reset()`.
+  - Synchronized duplex input/output HAL sample rates (`openAtTargetRate()`), closed/re-tried mismatched rates cleanly, cleared `inputRaw_` on failed `requestStart()`, and fixed `reconfigureBand()` handle-swap retraction vs `retiredHandle_` ownership.
+  - Added rate-aware sliding/deduped sweep planning for 44.1 kHz HALs, decimal `kHz` formatting, IDLE fallback when native libs are unavailable, fail-closed 0-frame / dead-engine error surfacing, and one-shot `restartEngine()` recovery.
+- **Android Escalation, Sensors & Uplink (`NativeEscalationManager.kt`, `AudioSiren.kt`, `BreathBudMonitorService.kt`, `YamNetScorer.kt`, `CaregiverUplink.kt`, `MainActivity.kt`):**
+  - Ensured direct Tier 2/3 (agonal/asthma) entries create cloud `alert_id`, full-screen notification, and arm `CascadePlanner` unconditionally; cleared `NOTIFY_ALERT`, `alert_id`, and rendered PNG on ack/stop.
+  - Created `AudioTrack` before boosting alarm volume in `AudioSiren` and restored volume on every exit path; fixed ordered `shutdown()` cleanup before cancelling coroutine scopes.
+  - Guarded `YamNetScorer.copyTail()` against OOB `length`, added active-alert matching + stopped guards in `CaregiverUplink`, wired notification alert routing (`EXTRA_SHOW_ALERT`) and `StartNightOverlay` error display, and added idempotent Supabase migration [`003_guard_ack_alert.sql`](supabase/migrations/003_guard_ack_alert.sql).
+- **Web PWA, Worker Relay & HeAR Service (`WorkletBridge.ts`, `App.tsx`, `uplink.ts`, `validate.ts`, `hear-service/app.py`):**
+  - Resumed suspended `AudioContext` on sweep/start, registered `onFrame` before `audio.start()`, enforced strict `assertWasmAbi()` parity checking, tore down partial audio graphs on failure, cleared siren/TTS + cloud alert on session end or vocal close, and guarded `uplink.ts` against post-stop writes.
+  - Rejected truncated/corrupt PNGs via strict zero-length IEND + CRC verification, added full IPv6/IPv4/NAT64/6to4/RFC1918 SSRF filtering, wrapped malformed URLs as HTTP 400, and checked weight tensor rank before indexing in `hear-service`.
+
 ## [1.0.0] - 2026-12-11
 
 First complete production release across all 5 stacks (Rust core/WASM/FFI, Web PWA, Cloudflare Worker + Supabase Realtime, FastAPI Google HeAR verifier, and Native Android Kotlin/Compose + Google Oboe app).

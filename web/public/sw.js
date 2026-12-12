@@ -3,7 +3,7 @@
 // touches audio: no audio data exists outside the AudioWorklet and the
 // bioacoustics worker memory. The only binary that ever crosses this file is a
 // 30 s waveform PNG attached to an urgent notification.
-const VERSION = 'breathbud-v1-0-0';
+const VERSION = 'breathbud-v1-0-1';
 const SHELL = [
   '/',
   '/index.html',

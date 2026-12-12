@@ -15,7 +15,7 @@ Cloudflare Worker on a Tier 3 escalation.
 1. Sign in at <https://supabase.com> and create a free project (Region closest to
    the bedroom; the free tier pauses after 7 days of inactivity, which is fine
    for a nightly device).
-2. Open **SQL Editor** and run [`migrations/001_init.sql`](migrations/001_init.sql).
+2. Open **SQL Editor** and run [`migrations/001_init.sql`](migrations/001_init.sql), [`migrations/002_relax_share_token.sql`](migrations/002_relax_share_token.sql), and [`migrations/003_guard_ack_alert.sql`](migrations/003_guard_ack_alert.sql) in order.
    If you prefer the CLI:
 
    ```bash

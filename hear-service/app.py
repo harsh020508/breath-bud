@@ -178,7 +178,7 @@ def _allowed_origins() -> list[str]:
 
 def create_app(backend: HearBackend | None = None) -> FastAPI:
     service = backend or HearBackend()
-    app = FastAPI(title="BreathBud HeAR verifier", version="1.0.0", docs_url=None, redoc_url=None)
+    app = FastAPI(title="BreathBud HeAR verifier", version="1.0.1", docs_url=None, redoc_url=None)
 
     app.add_middleware(
         CORSMiddleware,

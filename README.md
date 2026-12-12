@@ -1,4 +1,4 @@
-# BreathBud (`v1.0.0`)
+# BreathBud (`v1.0.1`)
 
 [![BreathBud CI](https://github.com/harsh020508/breath-bud/actions/workflows/ci.yml/badge.svg)](https://github.com/harsh020508/breath-bud/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/harsh020508/breath-bud?display_name=tag)](https://github.com/harsh020508/breath-bud/releases)
@@ -43,18 +43,18 @@ Prebuilt artifacts for every tagged version are published on [**GitHub Releases*
 
 ---
 
-## Repository Layout (`v1.0.0`)
+## Repository Layout (`v1.0.1`)
 
 | Directory | Version | Purpose |
 |---|---|---|
-| [`crates/breathbud-core`](crates/breathbud-core) | `1.0.0` | Pure-Rust DSP & 6-state sentinel (`wasm32`-clean, 0 heap allocs/frame) |
-| [`crates/breathbud-wasm`](crates/breathbud-wasm) | `1.0.0` | Zero-glue `extern "C"` WASM ABI for the Web AudioWorklet |
-| [`crates/breathbud-ffi`](crates/breathbud-ffi) | `1.0.0` | Zero-allocation C-ABI + header (`bb_ffi_prime_tx` etc.) for Android Oboe/JNI |
-| [`web/`](web) | `1.0.0` | React 18 + Vite 6 + TypeScript PWA (OLED Night Clock, Engineering Dashboard, Watch/Report views) |
-| [`android/`](android) | `1.0.0` (`versionCode 10`) | Native Android Kotlin + Jetpack Compose + Google Oboe C++ Foreground Service app |
-| [`cloudflare-worker/`](cloudflare-worker) | `1.0.0` | Stateless alert relay (VAPID Web Push, `ntfy.sh`, Telegram) |
-| [`supabase/`](supabase) | — | Postgres + RLS migrations (`001_init.sql`, `002_relax_share_token.sql`) |
-| [`hear-service/`](hear-service) | `1.0.0` | Optional stateless FastAPI `Google HeAR` verifier (`POST /verify-audio`) |
+| [`crates/breathbud-core`](crates/breathbud-core) | `1.0.1` | Pure-Rust DSP & 6-state sentinel (`wasm32`-clean, 0 heap allocs/frame) |
+| [`crates/breathbud-wasm`](crates/breathbud-wasm) | `1.0.1` | Zero-glue `extern "C"` WASM ABI for the Web AudioWorklet |
+| [`crates/breathbud-ffi`](crates/breathbud-ffi) | `1.0.1` | Zero-allocation C-ABI + header (`bb_ffi_prime_tx` etc.) for Android Oboe/JNI |
+| [`web/`](web) | `1.0.1` | React 18 + Vite 6 + TypeScript PWA (OLED Night Clock, Engineering Dashboard, Watch/Report views) |
+| [`android/`](android) | `1.0.1` (`versionCode 11`) | Native Android Kotlin + Jetpack Compose + Google Oboe C++ Foreground Service app |
+| [`cloudflare-worker/`](cloudflare-worker) | `1.0.1` | Stateless alert relay (VAPID Web Push, `ntfy.sh`, Telegram) |
+| [`supabase/`](supabase) | — | Postgres + RLS migrations (`001_init.sql`, `002_relax_share_token.sql`, `003_guard_ack_alert.sql`) |
+| [`hear-service/`](hear-service) | `1.0.1` | Optional stateless FastAPI `Google HeAR` verifier (`POST /verify-audio`) |
 | [`ml-offline/`](ml-offline) | — | Offline Coswara + ICBHI 2017 linear-head trainer for `hear-service/` |
 | [`bench/`](bench) | — | Stage 1 acoustic bench, Stage 7 6-gate validation suite & hardware runbook |
 
@@ -102,7 +102,7 @@ All-in-one Windows launcher: `.\breathbud.ps1 test | web | install | sweep`.
 To sign release APKs locally, copy `android/keystore.properties.example` to `android/keystore.properties` (gitignored) and provide your `.jks` keystore credentials. For automated release signing in CI, add `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` to GitHub Repository Secrets.
 
 ### 4. Cloud Relay Deployment ($0 Free Tier)
-1. **Supabase:** Create a free project and run `supabase/migrations/001_init.sql` then `supabase/migrations/002_relax_share_token.sql`.
+1. **Supabase:** Create a free project and run `supabase/migrations/001_init.sql`, `002_relax_share_token.sql`, and `003_guard_ack_alert.sql`.
 2. **Cloudflare Worker (`cloudflare-worker/`):** Run `npx wrangler deploy` and set secrets `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `ALLOWED_ORIGIN` (optional `NTFY_TOPIC` / Telegram secrets).
 3. **Cloudflare Pages (`web/`):** Deploy `web/dist` with env vars `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_WORKER_URL`, `VITE_VAPID_PUBLIC_KEY`.
 4. **Physical Hardware Test:** Follow [bench/HARDWARE_TEST_RUNBOOK.md](bench/HARDWARE_TEST_RUNBOOK.md) and record trials with `evaluate_suite.py --live-checklist`.

@@ -1,7 +1,7 @@
 {
   "name": "breathbud-web",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "description": "BreathBud Stage 3 universal PWA: WASM DSP in an AudioWorklet",
   "scripts": {
