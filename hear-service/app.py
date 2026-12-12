@@ -82,7 +82,12 @@ def apply_head(embedding: np.ndarray, head: dict[str, np.ndarray]) -> np.ndarray
     """Three independent logistic heads over one (512,) HeAR embedding."""
     x = np.asarray(embedding, dtype=np.float64).reshape(-1)
     weights = np.asarray(head["weights"], dtype=np.float64)
-    if weights.ndim != 2 or weights.shape[1] != x.shape[0]:
+    # Check the rank before indexing shape[1]: a 1-D weights array used to raise
+    # IndexError while formatting the error message, turning a clear 503 into a
+    # bare 500 from the endpoint.
+    if weights.ndim != 2:
+        raise ValueError(f"head weights must be 2-D, got {weights.ndim}-D")
+    if weights.shape[1] != x.shape[0]:
         raise ValueError(f"head wants {weights.shape[1]} features, embedding has {x.shape[0]}")
     if "mean" in head and "scale" in head:
         mean = np.asarray(head["mean"], dtype=np.float64)

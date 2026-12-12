@@ -102,14 +102,18 @@ class NativeEscalationManager(
         lastPacket = packet
         if (tier <= 0) return
         activeEscalation = true
+        // Every tier creates the alert id and posts the full-screen notification.
+        // An agonal gasp can enter directly at Tier 2/3, skipping Tier 1; the old
+        // code only armed the id/notification inside `tier == 1`, so that path had
+        // no caregiver row to poll and `deliverPrimary` never armed the cascade.
+        if (alertId == null) {
+            // Valid UUID for Postgres `caregiver_sessions.active_alert_id` (Fix A.3).
+            alertId = UUID.randomUUID().toString()
+            uplink?.setActiveAlert(alertId)
+        }
+        notifyAlert(packet, tier)
         if (tier == 1) {
             tts.announce()
-            notifyAlert(packet, tier)
-            if (alertId == null) {
-                // Valid UUID for Postgres `caregiver_sessions.active_alert_id` (Fix A.3).
-                alertId = UUID.randomUUID().toString()
-                uplink?.setActiveAlert(alertId)
-            }
             onStatus("Tier 1: voice prompt.")
         }
         if (tier >= 2) {
@@ -143,8 +147,11 @@ class NativeEscalationManager(
         ticker = null
         siren.stop()
         tts.stop()
+        cancelAlertNotification()
         uplink?.setActiveAlert(null)
         alertId = null
+        lastPng = null
+        lastPacket = null
         onStatus("Alert acknowledged ($source). Ladder cancelled.")
         onActiveChanged(false)
     }
@@ -156,6 +163,8 @@ class NativeEscalationManager(
         ticker = null
         siren.stop()
         tts.shutdown()
+        cancelAlertNotification()
+        uplink?.setActiveAlert(null)
         planner.reset()
         alertId = null
         lastPng = null
@@ -207,7 +216,9 @@ class NativeEscalationManager(
         if (first == null) onStatus("No caregiver configured for the remote alert.")
         if (planner.armed) return
         // Arm only once, after the primary attempt, so the 30 s clock is honest.
-        if (alertId != null) planner.arm(System.currentTimeMillis())
+        // The planner is local; gating this on a cloud alert id meant an offline
+        // night never escalated to caregiver 2 or the SMS fallback.
+        planner.arm(System.currentTimeMillis())
     }
 
     private suspend fun deliverSecondary(packet: AlertPacket, png: ByteArray?) {
@@ -298,6 +309,11 @@ class NativeEscalationManager(
     }
 
     // -------------------------------------------------------------- local UI
+
+    private fun cancelAlertNotification() {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        runCatching { manager.cancel(NOTIFY_ALERT) }
+    }
 
     private fun notifyAlert(packet: AlertPacket, tier: Int) {
         if (Build.VERSION.SDK_INT >= 33 &&

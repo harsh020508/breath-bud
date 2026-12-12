@@ -151,7 +151,11 @@ as $$
      set alert_acked_at = now(),
          alert_acked_by = left(coalesce(p_acked_by, 'caregiver'), 80),
          updated_at = now()
-   where pair_code = p_pair_code;
+   -- Only an alert that is still active can be acknowledged. Without this a late
+   -- tap from last night stamps `alert_acked_at` on a cleared row, and the next
+   -- poller can mistake that stale timestamp for an acknowledgement.
+   where pair_code = p_pair_code
+     and active_alert_id is not null;
 $$;
 
 revoke all on function public.ack_alert(text, text) from public;

@@ -152,6 +152,10 @@ private:
 
     std::shared_ptr<oboe::AudioStream> inputStream_;
     std::shared_ptr<oboe::AudioStream> outputStream_;
+    // Published when a stream opens so the real-time callback never dereferences
+    // the control-thread-owned shared_ptrs (which are reset during reopenInput).
+    std::atomic<oboe::AudioStream*> inputRaw_{nullptr};
+    std::atomic<oboe::AudioStream*> outputRaw_{nullptr};
 
     alignas(64) float frameBuf_[kFrameN]{};
     alignas(64) float txScratch_[kFrameN]{};

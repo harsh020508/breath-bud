@@ -4,14 +4,19 @@ import {
   MAX_BODY_BYTES,
   PayloadError,
   isPng,
+  isPrivateHostname,
   parseEscalatePayload,
   parseSubscription,
   readJsonBody,
 } from './validate';
 
+// Minimal structurally valid PNG: signature + IHDR + the zero-length IEND that
+// every real encoder writes. The old fixture stopped at IHDR, which the old
+// `return true` fall-through happily accepted.
 const PNG = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00,
   0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+  0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 ]);
 
 const PAIR = 'AbCdEfGhIjKlMnOpQrStUv';
@@ -43,6 +48,23 @@ describe('isPng', () => {
     const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     expect(isPng(jpeg)).toBe(false);
     expect(isPng(new Uint8Array(0))).toBe(false);
+  });
+
+  it('rejects a magic-prefixed payload that is not a complete PNG', () => {
+    // Signature + IHDR but no IEND. The old fall-through accepted this.
+    const truncated = PNG.subarray(0, PNG.length - 12);
+    expect(isPng(truncated)).toBe(false);
+  });
+
+  it('requires the exact zero-length IEND chunk at the end', () => {
+    const appended = new Uint8Array(PNG.length + 4);
+    appended.set(PNG);
+    appended.set([1, 2, 3, 4], PNG.length);
+    expect(isPng(appended)).toBe(false);
+
+    const badCrc = PNG.slice();
+    badCrc[badCrc.length - 1] ^= 0xff;
+    expect(isPng(badCrc)).toBe(false);
   });
 });
 
@@ -112,6 +134,61 @@ describe('parseEscalatePayload', () => {
     expect(parsed.patient_phone).toBe('+44 20 7946 0000');
     expect(() => parseEscalatePayload(valid({ gps: { lat: 999, lng: 0 } }))).toThrow(/range/);
     expect(() => parseEscalatePayload(valid({ patient_phone: 'call me maybe' }))).toThrow(/phone/);
+  });
+
+  it('wraps a malformed ntfy server as a 400 PayloadError, not a TypeError', () => {
+    expect(() =>
+      parseEscalatePayload(valid({ channels: { ntfy: { topic: 'ok-topic', server: 'not a url' } } })),
+    ).toThrow(PayloadError);
+    expect(() =>
+      parseEscalatePayload(valid({ channels: { ntfy: { topic: 'ok-topic', server: 'http://ntfy.example' } } })),
+    ).toThrow(/HTTPS/);
+  });
+
+  it('rejects SSRF targets in ntfy and push endpoints', () => {
+    for (const server of [
+      'https://127.0.0.1',
+      'https://169.254.169.254/latest/meta-data',
+      'https://10.0.0.5:8443',
+      'https://192.168.1.4',
+      'https://localhost',
+      'https://printer.local',
+      'https://[::1]',
+      'https://localhost.',
+      'https://foo.internal.',
+      // URL canonicalizes these numeric forms to 127.0.0.1 before we see them.
+      'https://2130706433',
+      'https://0x7f000001',
+      'https://127.1',
+      // IPv6 forms that embed a private IPv4 address.
+      'https://[::ffff:127.0.0.1]',
+      'https://[::127.0.0.1]',
+      'https://[64:ff9b::a00:1]',
+      'https://[2002:a00:1::]',
+      'https://[fe80::1]',
+      'https://[fc00::1]',
+      'https://[fd12::1]',
+      'https://[ff02::1]',
+    ]) {
+      expect(() =>
+        parseEscalatePayload(valid({ channels: { ntfy: { topic: 'ok-topic', server } } })),
+      ).toThrow(/private host/);
+    }
+    expect(isPrivateHostname('push.example.com')).toBe(false);
+    expect(isPrivateHostname('ntfy.sh')).toBe(false);
+    expect(isPrivateHostname('[2606:4700:4700::1111]')).toBe(false);
+    expect(() =>
+      parseSubscription({
+        endpoint: 'https://169.254.169.254/latest/meta-data',
+        keys: { p256dh: 'B'.repeat(87), auth: 'A'.repeat(22) },
+      }),
+    ).toThrow(/private host/);
+    expect(() =>
+      parseSubscription({
+        endpoint: 'https://user:pass@push.example.com/abc',
+        keys: { p256dh: 'B'.repeat(87), auth: 'A'.repeat(22) },
+      }),
+    ).toThrow(/credentials/);
   });
 });
 

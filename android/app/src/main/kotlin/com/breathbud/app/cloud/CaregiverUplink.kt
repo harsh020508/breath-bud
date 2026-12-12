@@ -138,8 +138,12 @@ class CaregiverUplink(
 
     fun setActiveAlert(alertId: String?) {
         val opts = options ?: return
+        // A late escalation coroutine can fire after finish()/stop(). Writing an
+        // alert id then would resurrect a cleared row and keep ack polling alive.
+        if (stopped) return
         activeAlertId = alertId
         stopAckPolling()
+        if (!CloudConfig.cloudConfigured) return
         scope.launch {
             rest(
                 path = "caregiver_sessions?pair_code=eq.${encode(opts.pairCode)}",
@@ -165,6 +169,7 @@ class CaregiverUplink(
     fun finish(summary: OvernightSummary, shareToken: String) {
         val opts = options ?: return
         stopped = true
+        activeAlertId = null
         closeSocket()
         stopAckPolling()
         scope.launch {
@@ -205,6 +210,7 @@ class CaregiverUplink(
     fun stop() {
         val opts = options
         stopped = true
+        activeAlertId = null
         closeSocket()
         stopAckPolling()
         if (opts != null) scope.launch { markOffline(opts.pairCode) }
@@ -271,8 +277,8 @@ class CaregiverUplink(
         }.getOrDefault(false)
     }
 
-    /** Reads `alert_acked_at`; used to cancel the ladder from another device. */
-    private suspend fun fetchAck(pairCode: String): String? {
+    /** Reads `alert_acked_at` and the id it belongs to; used to cancel remotely. */
+    private suspend fun fetchAck(pairCode: String): RemoteAck? {
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             if (!CloudConfig.cloudConfigured) return@withContext null
             val request = Request.Builder()
@@ -290,7 +296,7 @@ class CaregiverUplink(
                     if (!response.isSuccessful) return@withContext null
                     val body = response.body?.string().orEmpty()
                     if (body.isBlank()) return@withContext null
-                    parseAlertAckedAt(body)
+                    parseAck(body)
                 }
             }.getOrNull()
         }
@@ -299,16 +305,20 @@ class CaregiverUplink(
     private fun startAckPolling() {
         stopAckPolling()
         val opts = options ?: return
+        // Without a configured Supabase URL every poll is a guaranteed no-op.
+        if (!CloudConfig.cloudConfigured || stopped || activeAlertId == null) return
         ackJob = scope.launch {
             while (isActive && !stopped) {
                 delay(ACK_POLL_MS)
-                if (activeAlertId == null) break
-                val acked = fetchAck(opts.pairCode)
-                if (acked != null) {
-                    activeAlertId = null
-                    onRemoteAck()
-                    break
-                }
+                val expected = activeAlertId ?: break
+                val acked = fetchAck(opts.pairCode) ?: continue
+                if (acked.ackedAt == null) continue
+                // The row can still carry last night's ack timestamp while the
+                // fresh active id is ours. Only an ack for *this* alert counts.
+                if (acked.activeAlertId != null && acked.activeAlertId != expected) continue
+                activeAlertId = null
+                onRemoteAck()
+                break
             }
         }
     }
@@ -380,16 +390,31 @@ class CaregiverUplink(
             return fmt.format(Date(epochMs))
         }
 
-        /** Structured JSON parser for PostgREST `caregiver_sessions` ack responses. */
-        fun parseAlertAckedAt(body: String): String? {
+        data class RemoteAck(val activeAlertId: String?, val ackedAt: String?)
+
+        /**
+         * Structured JSON parser for PostgREST `caregiver_sessions` ack responses.
+         * Returns both fields so a stale `alert_acked_at` from a previous night can
+         * be rejected when the row's `active_alert_id` does not match ours.
+         */
+        fun parseAck(body: String): RemoteAck? {
             if (body.isBlank()) return null
             return runCatching {
                 val arr = BreathJson.parse.parseToJsonElement(body) as? kotlinx.serialization.json.JsonArray
                     ?: return null
                 val row = arr.firstOrNull() as? JsonObject ?: return null
-                val field = row["alert_acked_at"] as? kotlinx.serialization.json.JsonPrimitive ?: return null
-                if (!field.isString) null else field.content.takeIf { it.isNotBlank() }
+                val acked = (row["alert_acked_at"] as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.takeIf { it.isString }
+                    ?.content
+                    ?.takeIf { it.isNotBlank() }
+                val active = (row["active_alert_id"] as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.takeIf { it.isString }
+                    ?.content
+                    ?.takeIf { it.isNotBlank() }
+                RemoteAck(activeAlertId = active, ackedAt = acked)
             }.getOrNull()
         }
+
+        fun parseAlertAckedAt(body: String): String? = parseAck(body)?.ackedAt
     }
 }

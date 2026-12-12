@@ -105,6 +105,8 @@ class MonitorRuntime(
     private var sessionId = settings.sessionId
     private var pairCode = settings.pairCode
     private var shareToken = settings.shareToken
+    /** Audio-route fault that outlives a single telemetry snapshot. */
+    private var routeFault = false
     private var startedAtMs = 0L
     private var lastTelemetry: TelemetrySnapshot? = null
     private var lastWireAtMs = 0L
@@ -130,13 +132,21 @@ class MonitorRuntime(
         lastCough = false
         lastWheezeHigh = false
         lastOsa = false
+        routeFault = false
         stats.reset()
         startedAtMs = System.currentTimeMillis()
 
         val native = NativeAudioBridge.ensureLoaded()
+        val candidates = SonarBandPlanner.candidates()
+        // The readout must never start at 0.0 kHz: seed it with the first slot so a
+        // missing native library (or a slow first poll) cannot render a zero band.
+        val seedCentreHz = candidates.firstOrNull()?.centreHz ?: SonarBandPlanner.modeB().centreHz
         MonitorStore.update {
             it.copy(
-                phase = Phase.CALIBRATING,
+                // Without the native engine there is no calibration to show. Left at
+                // CALIBRATING the UI routes to CalibrationScreen forever, stuck on
+                // "0.0 kHz" with no way forward, so fall back to IDLE.
+                phase = if (native) Phase.CALIBRATING else Phase.IDLE,
                 config = config,
                 nativeAvailable = native,
                 lastError = if (native) null else NativeAudioBridge.lastLoadError,
@@ -145,7 +155,12 @@ class MonitorRuntime(
                 shareToken = shareToken,
                 nightStartedAtMs = startedAtMs,
                 statusLine = if (native) "Calibrating sonar band" else "Native engine missing",
-                calibration = CalibrationUi(running = native, total = SonarBandPlanner.candidates().size),
+                sampleRate = NativeAudioBridge.sampleRate(),
+                calibration = CalibrationUi(
+                    running = native,
+                    total = candidates.size,
+                    centreHz = seedCentreHz,
+                ),
             )
         }
         if (!native) {
@@ -182,7 +197,21 @@ class MonitorRuntime(
     }
 
     private suspend fun calibrate(): CalibrationResult = withContext(Dispatchers.Default) {
-        val candidates = SonarBandPlanner.candidates()
+        // Open the engine once up front so the sweep plan is built from the real
+        // HAL rate instead of assuming 48 kHz. A 44.1 kHz HAL caps the chirp at
+        // 19.5 kHz; planning against 48 kHz would make the top slots emit the same
+        // band repeatedly and then label the winner with a carrier it never played.
+        if (!NativeAudioBridge.isRunning() && !NativeAudioBridge.start(config)) {
+            throw IllegalStateException(
+                "Audio engine could not open. Check microphone permission and the audio route.",
+            )
+        }
+        nativeRunning = true
+        val rate = NativeAudioBridge.sampleRate()
+        val candidates = SonarBandPlanner.candidates(rate)
+        if (rate > 0) {
+            MonitorStore.update { it.copy(sampleRate = rate) }
+        }
         val controller = CalibrationController(
             measureSlot = { candidate -> measure(candidate, SLOT_SETTLE_MS) },
             measureLbt = { candidate ->
@@ -204,7 +233,7 @@ class MonitorRuntime(
                 }
             },
         )
-        val result = controller.run(config)
+        val result = controller.run(config, candidates)
         val forceModeB = config.whiteNoise || config.hearingAid || config.ageProfile != AgeProfile.ADULT
         val finalResult = if (forceModeB && !result.modeB) {
             val modeB = SonarBandPlanner.modeB()
@@ -244,14 +273,37 @@ class MonitorRuntime(
      */
     private suspend fun measure(candidate: BandCandidate, windowMs: Long): BandMeasurement {
         val probe = config.withBand(candidate.lowHz, candidate.highHz, candidate.mode)
-        if (!NativeAudioBridge.isRunning()) {
-            if (!NativeAudioBridge.start(probe)) {
-                return BandMeasurement(candidate, 0f, 0, 0)
+        var restarted = false
+        val opened = if (!NativeAudioBridge.isRunning()) {
+            restarted = true
+            NativeAudioBridge.start(probe)
+        } else {
+            // reconfigureBand stops waiting after ~120 ms when the audio thread is
+            // stalled. A transient stall must not silently downgrade the night, so
+            // fall back to one clean restart before declaring the slot dead.
+            NativeAudioBridge.reconfigureBand(
+                candidate.mode.wireOrdinal,
+                candidate.lowHz,
+                candidate.highHz,
+            ) || run {
+                restarted = true
+                restartEngine(probe)
             }
-            nativeRunning = true
+        }
+        if (!opened) {
+            // A dead engine is not a "0 dB SNR slot". Reporting it as one let the
+            // sweep declare the band congested, pick Mode B, and leave the UI on a
+            // frozen zero readout with no error surfaced anywhere.
+            throw IllegalStateException(
+                "Audio engine could not open ${candidate.lowHz.toInt()}-${candidate.highHz.toInt()} Hz. " +
+                    "Check microphone permission and the audio route.",
+            )
+        }
+        nativeRunning = true
+        if (restarted) {
+            // Only a fresh stream earns a fresh OEM-silence ladder; resetting on
+            // every slot would churn the HAL 3 times per 272 ms window.
             presetController.reset(NativeAudioBridge.inputPreset())
-        } else if (!NativeAudioBridge.reconfigureBand(candidate.mode.wireOrdinal, candidate.lowHz, candidate.highHz)) {
-            return BandMeasurement(candidate, 0f, 0, 0)
         }
         val actualRate = NativeAudioBridge.sampleRate()
         MonitorStore.update {
@@ -283,7 +335,13 @@ class MonitorRuntime(
             }
             delay(POLL_MS)
         }
-        if (frames == 0) return BandMeasurement(candidate, 0f, 0, 0)
+        if (frames == 0) {
+            // Zero snapshots over a 225-500 ms window means the audio thread never
+            // produced a frame, not that the room is quiet.
+            throw IllegalStateException(
+                "No audio frames arrived from the engine at ${NativeAudioBridge.sampleRate()} Hz.",
+            )
+        }
         val snrAvg = (snr / frames).toFloat()
         val rawSqi = rawSqiSum / frames
         val jitterAvg = jitterSum / frames
@@ -299,9 +357,17 @@ class MonitorRuntime(
         return BandMeasurement(candidate, snrAvg, slotSqi, frames)
     }
 
+    /** Tear the streams down and reopen them from scratch. Control thread only. */
+    private fun restartEngine(next: MonitorConfig): Boolean {
+        NativeAudioBridge.stop()
+        nativeRunning = false
+        return NativeAudioBridge.start(next)
+    }
+
     private fun beginMonitoring() {
         val started = if (NativeAudioBridge.isRunning()) {
-            NativeAudioBridge.reconfigureBand(config.mode.wireOrdinal, config.bandLowHz, config.bandHighHz)
+            NativeAudioBridge.reconfigureBand(config.mode.wireOrdinal, config.bandLowHz, config.bandHighHz) ||
+                restartEngine(config)
         } else {
             NativeAudioBridge.start(config)
         }
@@ -388,12 +454,17 @@ class MonitorRuntime(
         }
         if (NativeAudioBridge.streamFault()) {
             NativeAudioBridge.clearStreamFault()
+            routeFault = true
             MonitorStore.update {
                 it.copy(sensorFault = true, statusLine = "SENSOR_FAULT: audio route changed")
             }
             MonitorStore.log("SENSOR_FAULT: audio device changed. Siren and alerts stay armed.")
             val reopened = NativeAudioBridge.reopenInput(NativeAudioBridge.inputPreset())
-            if (reopened < 0) MonitorStore.log("Input stream could not reopen. Check microphone access.")
+            if (reopened < 0) {
+                MonitorStore.log("Input stream could not reopen. Check microphone access.")
+            } else {
+                routeFault = false
+            }
         } else if (snapshot.fault != FaultCode.NONE) {
             if (snapshot.fault != lastFault) {
                 MonitorStore.log("Fault: ${snapshot.fault.wire}")
@@ -575,7 +646,10 @@ class MonitorRuntime(
                 framesProcessed = NativeAudioBridge.framesProcessed(),
                 imuRms = imu.rms,
                 imuRateHz = imu.sampleRateHz,
-                sensorFault = it.sensorFault || snapshot.fault != FaultCode.NONE,
+                // Mirror the live fault instead of OR-ing it forever: once the
+                // sentinel clears FAULT_CLEARED the badge must disappear, while a
+                // route fault that is still awaiting a successful reopen stays.
+                sensorFault = routeFault || snapshot.fault != FaultCode.NONE,
                 paused = !nativeRunning,
                 waterfall = waterfallBuf.copyOf(),
                 waveform = waveformBuf.copyOf(),
@@ -613,16 +687,19 @@ class MonitorRuntime(
     /** Audio route changed (headset, charger, dock): reopen the input stream. */
     fun onAudioRouteChanged() {
         if (!nativeRunning) return
+        routeFault = true
         val reopened = NativeAudioBridge.reopenInput(NativeAudioBridge.inputPreset())
         if (reopened < 0) {
             MonitorStore.log("Input stream could not reopen after a route change. Check the microphone.")
         } else {
+            routeFault = false
             MonitorStore.log("Input stream reopened on ${NativeAudioBridge.presetLabel(reopened)}.")
             presetController.reset(reopened)
         }
     }
 
-    fun acknowledge(source: String = "bedside") {        NativeAudioBridge.acknowledge()
+    fun acknowledge(source: String = "bedside") {
+        NativeAudioBridge.acknowledge()
         escalation.acknowledge(source)
         MonitorStore.update { it.copy(escalationActive = false, statusLine = "Acknowledged", acknowledged = true) }
         MonitorStore.log("Acknowledged at the bedside.")
@@ -635,6 +712,9 @@ class MonitorRuntime(
     }
 
     fun resume() {
+        // A stopped/never-started runtime must not resurrect the audio engine and
+        // report MONITORING while the poll and uplink jobs are gone.
+        if (!running) return
         userPaused = false
         resumeAudio()
         MonitorStore.update { it.copy(phase = Phase.MONITORING) }
@@ -678,6 +758,7 @@ class MonitorRuntime(
         focus.abandon()
         NativeAudioBridge.stop()
         nativeRunning = false
+        routeFault = false
         uplink.finish(summary, shareToken)
         MonitorStore.update {
             it.copy(
@@ -697,10 +778,31 @@ class MonitorRuntime(
         running = false
         pollJob?.cancel()
         wireJob?.cancel()
-        scope.cancel()
-        netScope.cancel()
+        // Service destruction used to cancel the scope first and stop nothing
+        // else: the siren/TTS kept the alarm stream at max volume, the IMU and
+        // bioacoustics jobs kept running, and the cloud row stayed MONITORING.
+        escalation.stop()
+        imu.stop()
+        bio.stop()
+        focus.abandon()
         NativeAudioBridge.stop()
-        MonitorStore.update { it.copy(phase = Phase.STOPPED, paused = true) }
+        nativeRunning = false
+        routeFault = false
+        // stop() posts the OFFLINE patch on netScope; do not cancel that scope
+        // from under it. The job completes on its own and the scope is then idle.
+        uplink.stop()
+        scope.cancel()
+        MonitorStore.update {
+            it.copy(
+                phase = Phase.STOPPED,
+                paused = true,
+                escalationActive = false,
+                sensorFault = false,
+                calibration = it.calibration.copy(running = false),
+                statusLine = "Night ended. Summary kept on this device.",
+            )
+        }
+        MonitorStore.log("Monitoring stopped. 0 bytes of audio were saved.")
     }
 
     private fun publishCalibration(result: CalibrationResult) {

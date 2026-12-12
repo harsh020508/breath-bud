@@ -91,7 +91,9 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent?) {
         if (intent?.getBooleanExtra(EXTRA_SHOW_ALERT, false) == true) {
             // The full-screen alert opens the dashboard so the caregiver context is
-            // visible, not just the clock.
+            // visible, not just the clock. Compose consumes this flag below: screen
+            // state is local to the composition, so a log line alone never routed.
+            MonitorStore.requestAlert()
             MonitorStore.log("Alert opened from the notification.")
         }
     }
@@ -140,6 +142,13 @@ private fun BreathBudRoot(store: SettingsStore) {
         if (pendingReportOnStop && state.summary != null) {
             pendingReportOnStop = false
             screen = Screen.REPORT
+        }
+    }
+
+    LaunchedEffect(state.alertRequested, settings.onboarded, micGranted) {
+        if (state.alertRequested) {
+            if (settings.onboarded && micGranted) screen = Screen.DASHBOARD
+            MonitorStore.consumeAlert()
         }
     }
 
@@ -306,6 +315,9 @@ private fun BreathBudRoot(store: SettingsStore) {
         // background event (PRD 7.1).
         StartNightOverlay(
             demo = settings.demo,
+            error = state.lastError,
+            sensorFault = state.sensorFault,
+            statusLine = state.statusLine,
             onStart = {
                 settings = store.load()
                 BreathBudMonitorService.start(context)
@@ -319,7 +331,14 @@ private fun BreathBudRoot(store: SettingsStore) {
 }
 
 @Composable
-private fun StartNightOverlay(demo: Boolean, onStart: () -> Unit, onSettings: () -> Unit) {
+private fun StartNightOverlay(
+    demo: Boolean,
+    error: String?,
+    sensorFault: Boolean,
+    statusLine: String,
+    onStart: () -> Unit,
+    onSettings: () -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -342,6 +361,22 @@ private fun StartNightOverlay(demo: Boolean, onStart: () -> Unit, onSettings: ()
             style = MaterialTheme.typography.bodySmall,
             color = Bb.Muted,
         )
+        if (statusLine.isNotBlank() && statusLine != "Idle") {
+            Spacer(Modifier.height(8.dp))
+            Text(statusLine, style = MaterialTheme.typography.bodySmall, color = Bb.Muted)
+        }
+        if (sensorFault) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Sensor fault: the audio route is unavailable. Siren and alerts stay armed.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        error?.let {
+            Spacer(Modifier.height(8.dp))
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
         Spacer(Modifier.height(28.dp))
         PrimaryAction("Start the night", onStart, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(10.dp))

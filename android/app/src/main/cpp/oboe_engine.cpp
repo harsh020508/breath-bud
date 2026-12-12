@@ -72,6 +72,31 @@ bool OboeEngine::start(int32_t mode,
             closeStreams();
             continue;
         }
+        // The two streams must share one clock: the TX ring is filled at the
+        // engine rate and drained by the output callback, so a HAL that hands
+        // back a different rate per direction silently pitch-shifts every chirp
+        // and the matched filter then reports 0 dB SNR forever. Re-clock the
+        // input onto the output rate instead of accepting the mismatch.
+        const int32_t outRate = outputStream_->getSampleRate();
+        if (outRate <= 0) {
+            closeStreams();
+            continue;
+        }
+        if (inputStream_->getSampleRate() != outRate) {
+            requestedRate_.store(outRate, std::memory_order_relaxed);
+            inputStream_->requestStop();
+            inputStream_->close();
+            inputRaw_.store(nullptr, std::memory_order_release);
+            inputStream_.reset();
+            if (!openInput(presetIndex_.load(std::memory_order_relaxed)) ||
+                inputStream_->getSampleRate() != outRate) {
+                // No single clock available at this rate; try the other one
+                // rather than run an engine that cannot demodulate its own echo.
+                closeStreams();
+                continue;
+            }
+        }
+        sampleRate_.store(outRate, std::memory_order_relaxed);
         opened = true;
         break;
     }
@@ -134,6 +159,10 @@ bool OboeEngine::reconfigureBand(int32_t mode, float f_low_hz, float f_high_hz) 
         bb_ffi_destroy(unconsumed);
     }
 
+    const int32_t prevMode = mode_;
+    const float prevLow = fLowHz_;
+    const float prevHigh = fHighHz_;
+
     mode_ = mode;
     fLowHz_ = f_low_hz;
     fHighHz_ = f_high_hz;
@@ -150,7 +179,12 @@ bool OboeEngine::reconfigureBand(int32_t mode, float f_low_hz, float f_high_hz) 
                                    effHigh,
                                    apneaSec_,
                                    cpapMode_ ? 1u : 0u);
-    if (next == nullptr) return false;
+    if (next == nullptr) {
+        mode_ = prevMode;
+        fLowHz_ = prevLow;
+        fHighHz_ = prevHigh;
+        return false;
+    }
 
     pendingHandle_.store(next, std::memory_order_release);
     // Wait up to 120 ms (~5 audio frames) on the control thread for the audio
@@ -167,8 +201,21 @@ bool OboeEngine::reconfigureBand(int32_t mode, float f_low_hz, float f_high_hz) 
     // Stream stalled before swapping; retract cleanly without leaking.
     if (BbHandle* retract = pendingHandle_.exchange(nullptr, std::memory_order_acq_rel)) {
         bb_ffi_destroy(retract);
+        // We won the exchange, so the audio thread never saw this handle: nothing
+        // was swapped and the descriptors must stay in step with `handle_`.
+        mode_ = prevMode;
+        fLowHz_ = prevLow;
+        fHighHz_ = prevHigh;
+        return false;
     }
-    return false;
+    // The exchange returned null because the audio thread consumed the pending
+    // handle between our last check and the retract. That is a successful swap,
+    // not a failure: rolling the descriptors back here would leave the engine
+    // reporting the old band while the DSP already runs the new one.
+    if (BbHandle* old = retiredHandle_.exchange(nullptr, std::memory_order_acq_rel)) {
+        bb_ffi_destroy(old);
+    }
+    return true;
 }
 
 void OboeEngine::stop() {
@@ -198,6 +245,10 @@ void OboeEngine::stop() {
 }
 
 void OboeEngine::closeStreams() {
+    // Drop the published pointers first: the callbacks may still be draining, and
+    // the direction check (not this pointer) is what routes them.
+    inputRaw_.store(nullptr, std::memory_order_release);
+    outputRaw_.store(nullptr, std::memory_order_release);
     auto close = [](std::shared_ptr<oboe::AudioStream>& stream) {
         if (!stream) return;
         stream->requestStop();
@@ -241,6 +292,7 @@ bool OboeEngine::openInput(int32_t preset_index) {
     const int32_t actual = inputStream_->getSampleRate();
     sampleRate_.store(actual > 0 ? actual : requestedRate_.load(std::memory_order_relaxed),
                       std::memory_order_relaxed);
+    inputRaw_.store(inputStream_.get(), std::memory_order_release);
     return true;
 }
 
@@ -261,24 +313,32 @@ bool OboeEngine::openOutput() {
     builder.setDataCallback(this);
     builder.setErrorCallback(this);
 
-    oboe::Result result = builder.openStream(outputStream_);
-    if (result == oboe::Result::OK && outputStream_->getSampleRate() != targetRate) {
-        outputStream_->close();
-        outputStream_.reset();
-        result = oboe::Result::ErrorInvalidRate;
-    }
+    // Every retry must re-check the delivered rate. A shared/None-mode fallback
+    // can hand back a different HAL rate than the input stream; accepting it
+    // pitch-shifts the chirp and the matched filter measures 0 dB SNR forever.
+    auto openAtTargetRate = [&]() -> oboe::Result {
+        const oboe::Result r = builder.openStream(outputStream_);
+        if (r == oboe::Result::OK && outputStream_->getSampleRate() != targetRate) {
+            outputStream_->close();
+            outputStream_.reset();
+            return oboe::Result::ErrorInvalidRate;
+        }
+        return r;
+    };
+    oboe::Result result = openAtTargetRate();
     if (result != oboe::Result::OK) {
         builder.setSharingMode(oboe::SharingMode::Shared);
-        result = builder.openStream(outputStream_);
+        result = openAtTargetRate();
     }
     if (result != oboe::Result::OK) {
         builder.setPerformanceMode(oboe::PerformanceMode::None);
-        result = builder.openStream(outputStream_);
+        result = openAtTargetRate();
     }
     if (result != oboe::Result::OK) return false;
 
     const int32_t outBurst = std::max<int32_t>(1, outputStream_->getFramesPerBurst());
     outputStream_->setBufferSizeInFrames(std::max<int32_t>(outBurst * 4, kFrameN * 2));
+    outputRaw_.store(outputStream_.get(), std::memory_order_release);
     return true;
 }
 
@@ -292,6 +352,7 @@ int32_t OboeEngine::reopenInput(int32_t preset_index) {
     if (inputStream_) {
         inputStream_->requestStop();
         inputStream_->close();
+        inputRaw_.store(nullptr, std::memory_order_release);
         inputStream_.reset();
     }
     frameFill_ = 0;
@@ -315,21 +376,54 @@ int32_t OboeEngine::reopenInput(int32_t preset_index) {
                                               effHigh,
                                               apneaSec_,
                                               cpapMode_ ? 1u : 0u);
-            if (rebuilt != nullptr) {
-                if (handle_ != nullptr) bb_ffi_destroy(handle_);
-                handle_ = rebuilt;
+            if (rebuilt == nullptr) {
+                // The input now runs at a rate the existing handle was not built
+                // for. Keeping it would silently decode every frame at the wrong
+                // rate, so fail the reopen instead of pretending it succeeded.
+                streamFault_.store(true, std::memory_order_relaxed);
+                presetIndex_.store(kPresetFailed, std::memory_order_relaxed);
+                if (inputStream_) {
+                    inputStream_->requestStop();
+                    inputStream_->close();
+                    inputRaw_.store(nullptr, std::memory_order_release);
+                    inputStream_.reset();
+                }
+                closeStreams();
+                return kPresetFailed;
             }
+            if (handle_ != nullptr) bb_ffi_destroy(handle_);
+            handle_ = rebuilt;
             if (outputStream_) {
                 outputStream_->requestStop();
                 outputStream_->close();
+                outputRaw_.store(nullptr, std::memory_order_release);
                 outputStream_.reset();
             }
             txRing_.clear();
-            if (openOutput()) {
-                if (handle_ != nullptr && bb_ffi_prime_tx(handle_, txScratch_) == BB_OK) {
-                    txRing_.pushAll(txScratch_, kFrameN);
+            // A failed output reopen used to be ignored: the input kept running,
+            // the transmitter was silent, and every later window measured 0 dB
+            // SNR while isRunning() still reported true. Fail the reopen instead.
+            if (!openOutput() ||
+                outputStream_->getSampleRate() != sampleRate_.load(std::memory_order_relaxed)) {
+                streamFault_.store(true, std::memory_order_relaxed);
+                presetIndex_.store(kPresetFailed, std::memory_order_relaxed);
+                if (inputStream_) {
+                    inputStream_->requestStop();
+                    inputStream_->close();
+                    inputRaw_.store(nullptr, std::memory_order_release);
+                    inputStream_.reset();
                 }
-                outputStream_->requestStart();
+                closeStreams();
+                return kPresetFailed;
+            }
+            if (handle_ != nullptr && bb_ffi_prime_tx(handle_, txScratch_) == BB_OK) {
+                txRing_.pushAll(txScratch_, kFrameN);
+            }
+            if (outputStream_->requestStart() != oboe::Result::OK) {
+                streamFault_.store(true, std::memory_order_relaxed);
+                presetIndex_.store(kPresetFailed, std::memory_order_relaxed);
+                closeStreams();
+                return kPresetFailed;
             }
             lowpassState_ = 0.0f;
             resamplePhase_ = 0.0;
@@ -337,6 +431,10 @@ int32_t OboeEngine::reopenInput(int32_t preset_index) {
 
         if (inputStream_->requestStart() == oboe::Result::OK) return index;
         inputStream_->close();
+        // Drop the raw callback pointer before releasing the stream. Leaving it
+        // published lets the audio callback route against freed memory after the
+        // failed start.
+        inputRaw_.store(nullptr, std::memory_order_release);
         inputStream_.reset();
     }
 
@@ -515,7 +613,19 @@ oboe::DataCallbackResult OboeEngine::onAudioReady(oboe::AudioStream* stream,
         return oboe::DataCallbackResult::Continue;
     }
 
-    if (stream == inputStream_.get()) {
+    // Route on the stream's immutable direction, never on `inputStream_.get()`.
+    // That shared_ptr is reset on the control thread during reopenInput/close, so
+    // comparing it here is a data race; a mismatch used to send a microphone
+    // callback down the output branch, which zeroed the mic buffer and popped the
+    // TX ring on the input thread. That starves the speaker, the matched filter
+    // sees no echo, and every band measures 0 dB SNR forever.
+    const oboe::Direction direction = stream->getDirection();
+    const bool isInput =
+        direction == oboe::Direction::Input ||
+        (direction != oboe::Direction::Output &&
+         stream == inputRaw_.load(std::memory_order_acquire));
+
+    if (isInput) {
         const auto* input = static_cast<const float*>(audioData);
         resamplePassive(input, numFrames);
 

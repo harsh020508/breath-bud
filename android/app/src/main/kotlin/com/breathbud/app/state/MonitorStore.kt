@@ -55,6 +55,8 @@ data class MonitorUiState(
     val cloudState: String = "local",
     val nativeAvailable: Boolean = true,
     val lastError: String? = null,
+    /** Set by a notification tap; Compose routes it to the dashboard once. */
+    val alertRequested: Boolean = false,
     val waterfall: FloatArray = FloatArray(0),
     val waveform: FloatArray = FloatArray(0),
     val paused: Boolean = false,
@@ -80,6 +82,14 @@ object MonitorStore {
             val next = (current.eventLog + line).takeLast(200)
             current.copy(eventLog = next)
         }
+    }
+
+    fun requestAlert() {
+        _state.update { it.copy(alertRequested = true) }
+    }
+
+    fun consumeAlert() {
+        _state.update { it.copy(alertRequested = false) }
     }
 
     fun reset() {

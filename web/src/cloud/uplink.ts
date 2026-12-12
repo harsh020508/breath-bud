@@ -115,7 +115,9 @@ export class CloudUplink {
   }
 
   setActiveAlert(alertId: string | null): void {
-    if (!this.options) return;
+    // finish()/stop() already cleared or ended the session. A late escalation
+    // timer must not recreate the alert or flip the row back to alarming.
+    if (!this.options || this.stopped) return;
     this.activeAlertId = alertId;
     // A fresh alert clears the previous night's acknowledgement so the watch
     // view does not show "Acknowledged" before anyone has tapped.

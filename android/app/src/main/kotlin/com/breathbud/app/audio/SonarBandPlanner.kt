@@ -53,6 +53,8 @@ object SonarBandPlanner {
     const val SWEEP_HIGH_HZ = 21_500f
     const val SWEEP_STEP_HZ = 500f
     const val TARGET_WIDTH_HZ = 2_000f
+    /** Narrower than this and the slot is a sliver of the band, not a carrier test. */
+    const val MIN_WIDTH_HZ = 1_000f
     const val SLOT_MS = 272L
     const val LBT_MS = 500L
     const val MIN_SNR_DB = 15f
@@ -67,19 +69,48 @@ object SonarBandPlanner {
     }
 
     /**
-     * Clamp the target 2 kHz band inside the legal sweep and below 22 kHz. Edge
-     * centres keep a narrower band rather than emitting outside 16.5-21.5 kHz.
+     * Highest carrier a HAL at `sampleRate` can actually emit.
+     *
+     * Mirrors `OboeEngine::adaptBandForRate`: below 46 kHz the engine caps the
+     * chirp at 19.5 kHz (or `0.45 * rate`, whichever is lower). Keeping the plan
+     * and the engine in lockstep stops several sweep slots from collapsing onto
+     * the same emitted band while still being reported as different carriers.
      */
-    fun bandForCentre(centreHz: Float): Pair<Float, Float> {
+    fun maxCarrierHz(sampleRate: Int): Float {
+        if (sampleRate <= 0 || sampleRate >= 46_000) return SWEEP_HIGH_HZ
+        return min(SWEEP_HIGH_HZ, min(19_500f, sampleRate * 0.45f))
+    }
+
+    /**
+     * Clamp the target 2 kHz band inside the legal sweep and below the HAL
+     * ceiling. Edge centres keep a narrower band rather than emitting outside
+     * 16.5-21.5 kHz; centres above the ceiling slide the window down instead of
+     * all collapsing onto one band.
+     */
+    fun bandForCentre(centreHz: Float, sampleRate: Int = 0): Pair<Float, Float> {
+        val maxHigh = maxCarrierHz(sampleRate)
         val half = TARGET_WIDTH_HZ * 0.5f
-        val low = max(SWEEP_LOW_HZ, centreHz - half)
-        val high = min(SWEEP_HIGH_HZ, centreHz + half)
+        var low = max(SWEEP_LOW_HZ, centreHz - half)
+        var high = min(maxHigh, centreHz + half)
+        if (high < low) {
+            high = maxHigh
+            low = max(SWEEP_LOW_HZ, high - TARGET_WIDTH_HZ)
+        }
         return low to high
     }
 
-    fun candidates(): List<BandCandidate> = sweepCentres().map { centre ->
-        val (low, high) = bandForCentre(centre)
-        BandCandidate(low, high, EmitterMode.LUCKY_CHIRP)
+    fun candidates(sampleRate: Int = 0): List<BandCandidate> {
+        val seen = LinkedHashSet<Pair<Float, Float>>()
+        val out = ArrayList<BandCandidate>(sweepCentres().size)
+        for (centre in sweepCentres()) {
+            val (low, high) = bandForCentre(centre, sampleRate)
+            if (high - low < MIN_WIDTH_HZ) continue
+            // A 44.1 kHz HAL caps at 19.5 kHz, so the top centres would otherwise
+            // emit the same band twice and win the sweep with a duplicate.
+            if (!seen.add(low to high)) continue
+            out += BandCandidate(low, high, EmitterMode.LUCKY_CHIRP)
+        }
+        return out
     }
 
     fun modeB(): BandCandidate =

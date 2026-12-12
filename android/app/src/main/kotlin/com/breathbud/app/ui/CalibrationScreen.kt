@@ -66,7 +66,13 @@ fun CalibrationScreen(
 
         Spacer(Modifier.height(28.dp))
         Text(
-            "${"%.1f".format(java.util.Locale.US, c.centreHz / 1000f)} kHz",
+            // 0 Hz means "no band yet", not a 0.0 kHz carrier. Printing it as a
+            // number made a dead engine look like a real sweep stuck at zero.
+            if (c.centreHz > 0f) {
+                "${"%.1f".format(java.util.Locale.US, c.centreHz / 1000f)} kHz"
+            } else {
+                "—"
+            },
             style = BbType.ReadoutLarge,
             color = Bb.Accent,
         )
@@ -109,7 +115,17 @@ fun CalibrationScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text("Sample rate", style = MaterialTheme.typography.bodyMedium, color = Bb.Text)
-                    Text("${state.sampleRate / 1000} kHz", style = BbType.Readout, color = Bb.Text)
+                    Text(
+                        // Integer division printed "0 kHz" before the first poll and
+                        // rounded 44100 down to "44 kHz".
+                        if (state.sampleRate > 0) {
+                            "${"%.1f".format(java.util.Locale.US, state.sampleRate / 1000f)} kHz"
+                        } else {
+                            "—"
+                        },
+                        style = BbType.Readout,
+                        color = Bb.Text,
+                    )
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(

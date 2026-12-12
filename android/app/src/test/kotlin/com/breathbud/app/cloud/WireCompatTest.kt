@@ -194,4 +194,19 @@ class WireCompatTest {
         )
         assertEquals(null, CaregiverUplink.parseAlertAckedAt("not json"))
     }
+
+    @Test
+    fun `ack parser keeps the active alert id so a stale ack cannot cancel a new alert`() {
+        val stale = CaregiverUplink.parseAck(
+            """[{"alert_acked_at":"2026-12-10T22:05:00.000Z","active_alert_id":"11111111-2222-3333-4444-555555555555"}]""",
+        )
+        assertEquals("11111111-2222-3333-4444-555555555555", stale?.activeAlertId)
+        assertEquals("2026-12-10T22:05:00.000Z", stale?.ackedAt)
+
+        val cleared = CaregiverUplink.parseAck("""[{"alert_acked_at":null,"active_alert_id":null}]""")
+        assertEquals(null, cleared?.activeAlertId)
+        assertEquals(null, cleared?.ackedAt)
+
+        assertEquals(null, CaregiverUplink.parseAck(""))
+    }
 }

@@ -83,6 +83,26 @@ data class YamNetTensorSpec(
 }
 
 /**
+ * Copy the most recent `length` samples of `clip` into the end of `dst`,
+ * zero-padding at the front. Returns the number of samples copied.
+ *
+ * `length` is caller-supplied and can exceed `clip.size` (for example a stale
+ * clip ring after a flush). The old code used `srcStart = length - n`, which
+ * then pointed past the end of `clip` and threw ArrayIndexOutOfBoundsException
+ * inside the bioacoustics coroutine, killing passive scoring for the night.
+ */
+internal fun copyTail(clip: FloatArray, length: Int, dst: FloatArray): Int {
+    val requested = length.coerceAtLeast(0)
+    val n = minOf(requested, clip.size, dst.size)
+    if (n <= 0) return 0
+    // Always take the newest `n` samples. `length - n` is only correct while
+    // length <= clip.size; when length exceeds it, clip.size - n is the tail.
+    val srcStart = clip.size - n
+    System.arraycopy(clip, srcStart, dst, dst.size - n, n)
+    return n
+}
+
+/**
  * TFLite YAMNet runner. The model weights are an asset copied from
  * `web/public/models/yamnet.tflite` by `android/scripts/build_rust_android.*`.
  *
@@ -161,11 +181,8 @@ class YamNetScorer(private val context: Context) {
 
         val dst = resolved.inputSlice(inBuf)
         dst.fill(0f)
-        val n = minOf(length, clip.size, dst.size)
-        if (n <= 0) return YamnetScores.EMPTY
-        val srcStart = length - n
-        val dstStart = dst.size - n
-        System.arraycopy(clip, srcStart, dst, dstStart, n)
+        val copied = copyTail(clip, length, dst)
+        if (copied <= 0) return YamnetScores.EMPTY
         return try {
             engine.run(inBuf, outBuf)
             val probs = resolved.extractProbabilities(outBuf, probsScratch)

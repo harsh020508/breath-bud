@@ -1,4 +1,4 @@
-import { decodeTelemetry, type Telemetry } from '../wasm/abi';
+import { ABI_VERSION, FRAME_N, decodeTelemetry, type Telemetry } from '../wasm/abi';
 import type { BioacousticScores } from '../bioacoustics/types';
 
 /** Raw microphone constraints from PRD 8: never let the OS clean the sonar echo. */
@@ -51,6 +51,43 @@ interface WakeSentinel {
 
 /** Thrown when the microphone, the worklet or the WASM binary is not usable. */
 export class AudioSetupError extends Error {}
+
+/**
+ * Reject a WASM binary whose ABI does not match the compiled decoder.
+ *
+ * A stale `public/wasm/breathbud_wasm.wasm` decodes every telemetry field at the
+ * wrong offset, so the UI sits on zeros instead of reporting a setup failure.
+ * Pure so it can be unit tested without an AudioContext.
+ */
+export function assertWasmAbi(abiVersion: number, frameN?: number): void {
+  if (abiVersion !== ABI_VERSION) {
+    throw new AudioSetupError(
+      `DSP binary is ABI ${abiVersion}, this build expects ${ABI_VERSION}. Re-run npm run build.`,
+    );
+  }
+  if (frameN !== undefined && frameN !== FRAME_N) {
+    throw new AudioSetupError(`DSP binary frames at ${frameN}, this build expects ${FRAME_N}.`);
+  }
+}
+
+export interface AudioContextCtorSource {
+  AudioContext?: typeof AudioContext;
+  webkitAudioContext?: typeof AudioContext;
+}
+
+/** Resolve the prefixed constructor without touching the microphone first. */
+export function resolveAudioContextCtor(
+  win: AudioContextCtorSource = window as unknown as AudioContextCtorSource,
+): typeof AudioContext | undefined {
+  return win.AudioContext ?? win.webkitAudioContext;
+}
+
+/** A context that is still suspended renders no audio: fail loudly, not silently. */
+export function assertContextRunning(state: AudioContextState): void {
+  if (state !== 'running') {
+    throw new AudioSetupError('Audio is suspended. Tap the page to resume, then try again.');
+  }
+}
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -119,6 +156,11 @@ export class BreathBudAudio {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       throw new AudioSetupError('This browser has no microphone API. Use Chrome, Edge or Safari.');
     }
+    // Check Web Audio before prompting for the microphone. The old order asked
+    // for permission, then failed, and never stopped the granted tracks.
+    const Ctor = resolveAudioContextCtor();
+    if (!Ctor) throw new AudioSetupError('This browser has no Web Audio API.');
+
     let stream: MediaStream;
     try {
       // A permission bubble that nobody answers must not leave the wizard spinning.
@@ -133,19 +175,19 @@ export class BreathBudAudio {
       );
     }
 
-    const Ctor: typeof AudioContext =
-      window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!Ctor) throw new AudioSetupError('This browser has no Web Audio API.');
-
     let ctx: AudioContext;
     try {
       ctx = new Ctor({ sampleRate: 48000, latencyHint: 'interactive' });
     } catch {
-      // Some Android builds reject an explicit rate. The engine reads the real one.
-      ctx = new Ctor();
+      try {
+        // Some Android builds reject an explicit rate. The engine reads the real one.
+        ctx = new Ctor();
+      } catch (err) {
+        stream.getTracks().forEach((t) => t.stop());
+        throw new AudioSetupError(`Web Audio could not start (${String(err)}).`);
+      }
     }
 
-    const audio = new BreathBudAudio(ctx, stream);
     try {
       await ctx.audioWorklet.addModule(WORKLET_URL);
     } catch (err) {
@@ -153,6 +195,10 @@ export class BreathBudAudio {
       await ctx.close().catch(() => undefined);
       throw new AudioSetupError(`AudioWorklet did not load (${String(err)}).`);
     }
+    const audio = new BreathBudAudio(ctx, stream);
+    // Browsers that create the context before a gesture keep it suspended. Resume
+    // here so the listen-before-talk analyser has live data; playTone/start retry.
+    await ctx.resume().catch(() => undefined);
     return audio;
   }
 
@@ -176,40 +222,53 @@ export class BreathBudAudio {
     if (this.node) return;
     if (this.closed) throw new AudioSetupError('Session is closed.');
 
-    this.node = new AudioWorkletNode(this.ctx, 'breathbud-processor', {
-      numberOfInputs: 1,
-      numberOfOutputs: 1,
-      outputChannelCount: [2],
-      channelCount: 1,
-      channelCountMode: 'explicit',
-    });
-    this.node.port.onmessage = (event: MessageEvent) => this.handleWorkletMessage(event.data);
-
-    this.source = this.ctx.createMediaStreamSource(this.stream);
-    this.source.connect(this.node);
-    this.node.connect(this.ctx.destination);
-
-    let res: Response;
     try {
-      res = await fetch(WASM_URL);
-    } catch (err) {
-      throw new AudioSetupError(`Could not download the DSP binary (${String(err)}).`);
-    }
-    if (!res.ok) throw new AudioSetupError(`DSP binary returned HTTP ${res.status}.`);
-    const bytes = await res.arrayBuffer();
-    if (bytes.byteLength < 1024) throw new AudioSetupError('DSP binary is empty.');
+      this.node = new AudioWorkletNode(this.ctx, 'breathbud-processor', {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+        channelCount: 1,
+        channelCountMode: 'explicit',
+      });
+      this.node.port.onmessage = (event: MessageEvent) => this.handleWorkletMessage(event.data);
 
-    const ready = this.waitFor<{ abiVersion: number }>('wasm-ready', 10000);
-    this.node.port.postMessage({ type: 'wasm', bytes }, [bytes]);
-    const info = await ready;
-    this.abiVersion = info.abiVersion;
-    this.emitStatus({ kind: 'ready', message: `DSP ready (ABI ${info.abiVersion})` });
+      this.source = this.ctx.createMediaStreamSource(this.stream);
+      this.source.connect(this.node);
+      this.node.connect(this.ctx.destination);
+
+      let res: Response;
+      try {
+        res = await fetch(WASM_URL);
+      } catch (err) {
+        throw new AudioSetupError(`Could not download the DSP binary (${String(err)}).`);
+      }
+      if (!res.ok) throw new AudioSetupError(`DSP binary returned HTTP ${res.status}.`);
+      const bytes = await res.arrayBuffer();
+      if (bytes.byteLength < 1024) throw new AudioSetupError('DSP binary is empty.');
+
+      const ready = this.waitFor<{ abiVersion: number; frameN?: number }>('wasm-ready', 10000);
+      this.node.port.postMessage({ type: 'wasm', bytes }, [bytes]);
+      const info = await ready;
+      // A stale .wasm decodes every telemetry field at the wrong offset, so the UI
+      // would sit on zeros instead of failing. Refuse a binary that does not match
+      // the compiled layout rather than silently reading garbage.
+      assertWasmAbi(info.abiVersion, info.frameN);
+      this.abiVersion = info.abiVersion;
+      this.emitStatus({ kind: 'ready', message: `DSP ready (ABI ${info.abiVersion})` });
+    } catch (err) {
+      // Tear the half-built graph down so a retry after a 404/ABI mismatch can
+      // actually run: `if (this.node) return` used to report success forever.
+      this.teardownGraph();
+      if (err instanceof AudioSetupError) throw err;
+      throw new AudioSetupError(`DSP setup failed (${String(err)}).`);
+    }
   }
 
   /** Start the sonar engine with the calibration result. */
   async start(opts: StartOptions): Promise<void> {
     if (!this.node) throw new AudioSetupError('loadWasm() must run before start().');
     await this.ctx.resume().catch(() => undefined);
+    assertContextRunning(this.ctx.state);
     const started = this.waitFor<{ sampleRate: number }>('started', 5000);
     this.node.port.postMessage({
       type: 'start',
@@ -287,6 +346,12 @@ export class BreathBudAudio {
 
   /** Play a short gated tone through the speaker at `freqHz`. */
   async playTone(freqHz: number, ms = 120, level = 0.5, onToneActive?: () => void): Promise<void> {
+    // A suspended context renders nothing: the sweep would measure the room floor
+    // at every step, score 0 dB SNR, and silently drop to 6-16 kHz white noise.
+    if (this.ctx.state !== 'running') {
+      await this.ctx.resume().catch(() => undefined);
+    }
+    assertContextRunning(this.ctx.state);
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     const t = this.ctx.currentTime;
@@ -311,10 +376,20 @@ export class BreathBudAudio {
     this.closed = true;
     this.started = false;
     document.removeEventListener('visibilitychange', this.onVisibility);
-    this.node?.port.postMessage({ type: 'stop' });
+    // Unblock any start()/loadWasm() waiter instead of leaving it to time out.
+    this.rejectAll(new AudioSetupError('Session was closed before the worklet answered.'));
+    try {
+      this.node?.port.postMessage({ type: 'stop' });
+    } catch {
+      // The port may already be closed; still release the graph below.
+    }
     this.node?.disconnect();
     this.source?.disconnect();
     this.analyserSource?.disconnect();
+    this.node = null;
+    this.source = null;
+    this.analyser = null;
+    this.analyserSource = null;
     this.stream.getTracks().forEach((t) => t.stop());
     await this.releaseWakeLock();
     await this.ctx.close().catch(() => undefined);
@@ -322,6 +397,18 @@ export class BreathBudAudio {
   }
 
   // -- internals ------------------------------------------------------------
+
+  private teardownGraph(): void {
+    try {
+      this.node?.port.postMessage({ type: 'stop' });
+    } catch {
+      // Port already detached.
+    }
+    this.node?.disconnect();
+    this.source?.disconnect();
+    this.node = null;
+    this.source = null;
+  }
 
   private onVisibility = (): void => {
     if (document.visibilityState === 'visible' && !this.closed) {
@@ -364,11 +451,16 @@ export class BreathBudAudio {
       frames?: number;
       message?: string;
       abiVersion?: number;
+      frameN?: number;
       sampleRate?: number;
     };
     switch (msg.type) {
       case 'wasm-ready':
-        this.resolve('wasm-ready', { abiVersion: msg.abiVersion ?? 0, sampleRate: msg.sampleRate });
+        this.resolve('wasm-ready', {
+          abiVersion: msg.abiVersion ?? 0,
+          frameN: msg.frameN,
+          sampleRate: msg.sampleRate,
+        });
         break;
       case 'started':
         this.resolve('started', { sampleRate: msg.sampleRate ?? this.ctx.sampleRate });
@@ -398,6 +490,14 @@ export class BreathBudAudio {
 
   private waitFor<T>(type: string, timeoutMs: number): Promise<T> {
     return new Promise<T>((resolve, reject) => {
+      // A retried loadWasm/start must not orphan the previous waiter's timer and
+      // resolve the wrong promise when the first answer finally arrives.
+      const previous = this.pending.get(type);
+      if (previous) {
+        window.clearTimeout(previous.timer);
+        this.pending.delete(type);
+        previous.reject(new AudioSetupError(`Superseded while waiting for the worklet: ${type}`));
+      }
       const timer = window.setTimeout(() => {
         this.pending.delete(type);
         reject(new AudioSetupError(`Timed out waiting for the worklet: ${type}`));

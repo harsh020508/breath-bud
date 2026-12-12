@@ -40,10 +40,6 @@ class AudioSiren(context: Context) {
 
     fun start(scope: CoroutineScope) {
         if (playing) return
-        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
-        previousVolume = audioManager.getStreamVolume(AudioManager.STREAM_ALARM)
-        runCatching { audioManager.setStreamVolume(AudioManager.STREAM_ALARM, max, 0) }
-
         val rate = 48_000
         val minBuffer = AudioTrack.getMinBufferSize(
             rate,
@@ -63,12 +59,28 @@ class AudioSiren(context: Context) {
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .setBufferSizeInBytes(minBuffer * 2)
                 .build()
-        }.onFailure { Log.w(TAG, "siren unavailable: ${it.message}") }.getOrNull() ?: return
+        }.onFailure { Log.w(TAG, "siren unavailable: ${it.message}") }.getOrNull()
+        if (created == null) {
+            // Never leave the alarm stream pinned at maximum when no siren exists.
+            restoreVolume()
+            return
+        }
+
+        // Raise the alarm stream only after the track exists, so every exit path
+        // below (including a failed play()) can restore the user's volume.
+        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+        previousVolume = audioManager.getStreamVolume(AudioManager.STREAM_ALARM)
+        runCatching { audioManager.setStreamVolume(AudioManager.STREAM_ALARM, max, 0) }
 
         val cycle = buildCycle(rate)
         track = created
         playing = true
-        created.play()
+        val played = runCatching { created.play() }
+        if (played.isFailure) {
+            Log.w(TAG, "siren could not start: ${played.exceptionOrNull()?.message}")
+            stop()
+            return
+        }
         job = scope.launch(Dispatchers.Default) {
             runCatching {
                 while (isActive && playing) {
@@ -90,6 +102,10 @@ class AudioSiren(context: Context) {
             runCatching { t.release() }
         }
         track = null
+        restoreVolume()
+    }
+
+    private fun restoreVolume() {
         if (previousVolume >= 0) {
             runCatching { audioManager.setStreamVolume(AudioManager.STREAM_ALARM, previousVolume, 0) }
             previousVolume = -1

@@ -131,6 +131,12 @@ class BreathBudMonitorService : Service() {
         startAsForeground()
         acquireWakeLock()
         if (runtime?.active == true) return
+        // A previous night that ended in Phase.STOPPED/IDLE leaves its scope,
+        // siren/TTS and uplink alive. Shut it down before replacing the reference.
+        runtime?.shutdown()
+        runtime = null
+        uiJob?.cancel()
+        uiJob = null
 
         val settings = settingsStore.newNight(settingsStore.load())
         val config = MonitorConfig(

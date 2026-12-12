@@ -253,6 +253,10 @@ export function App() {
       audioRef.current = audio;
       sampleRateRef.current = audio.sampleRate;
       audio.onStatus((s) => setStatus(s.message));
+      // Subscribe before the engine starts: `start()` resolves only after the
+      // worklet is already producing frames, so registering afterwards dropped
+      // the first telemetry blocks on every run.
+      audio.onFrame(handleFrame);
 
       setStep({ index: 1, total: 5, label: 'Checking the audio route…', ratio: 0.15 });
       const devices = await navigator.mediaDevices.enumerateDevices();
@@ -330,7 +334,16 @@ export function App() {
             pushLog('Tier 3 packet ready. Calling the caregiver channels.');
             hooks.current.emitTier3Escalation(packet);
           },
-          onClosed: () => cascade.current?.acknowledge('bedside'),
+          onClosed: () => {
+            // A vocal/auto close is still an acknowledgement. Clear the cloud id
+            // too, otherwise the caregiver watch view keeps an active alert even
+            // though the local ladder has been silenced.
+            activeAlertIdRef.current = null;
+            cascade.current?.acknowledge('bedside');
+            uplink.current?.setActiveAlert(null);
+            setAcknowledged(true);
+            window.setTimeout(() => setAcknowledged(false), 5000);
+          },
           log: pushLog,
         },
         () => audio.ack(),
@@ -372,8 +385,6 @@ export function App() {
             .catch(() => undefined);
         }, 3000);
       }
-
-      audio.onFrame(handleFrame);
 
       // Stage 4: raw frames go worklet -> worker over a private MessageChannel.
       // Only scalars come back, and only scalars are folded into the engine.
@@ -463,6 +474,14 @@ export function App() {
       bedExits: finalSummary.bedExits,
       avgSqi: finalSummary.avgSqi,
     });
+    // Silence the siren/TTS and clear the cloud alert before the session is
+    // marked finished. Nulling the escalation directly left the alarm stream
+    // (and its AudioContext nodes) running after the night.
+    activeAlertIdRef.current = null;
+    uplink.current?.setActiveAlert(null);
+    escalation.current?.acknowledge();
+    escalation.current = null;
+
     opsFinalizeSession(finalSummary);
 
     bioRef.current?.stop();
@@ -472,7 +491,6 @@ export function App() {
     setBioStatus('off');
     const audio = audioRef.current;
     audioRef.current = null;
-    escalation.current = null;
     cascade.current?.dispose();
     if (audio) void audio.stop();
     setFrame(null);

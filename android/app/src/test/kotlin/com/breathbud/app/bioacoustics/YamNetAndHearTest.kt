@@ -65,6 +65,28 @@ class YamNetAndHearTest {
     }
 
     @Test
+    fun `yamnet tail copy clamps a length beyond the clip instead of overrunning`() {
+        val clip = FloatArray(4) { (it + 1).toFloat() }
+        val dst = FloatArray(8)
+        // length > clip.size used to compute srcStart = length - n and throw AIOOBE.
+        val copied = copyTail(clip, 10, dst)
+        assertEquals(4, copied)
+        assertEquals(listOf(0f, 0f, 0f, 0f, 1f, 2f, 3f, 4f), dst.toList())
+
+        // A request shorter than the clip keeps the most recent samples.
+        val tail = FloatArray(4)
+        assertEquals(2, copyTail(clip, 2, tail))
+        assertEquals(listOf(0f, 0f, 3f, 4f), tail.toList())
+
+        // A destination smaller than the request keeps the newest samples that fit.
+        val small = FloatArray(2)
+        assertEquals(2, copyTail(clip, 3, small))
+        assertEquals(listOf(3f, 4f), small.toList())
+        assertEquals(0, copyTail(clip, 0, tail))
+        assertEquals(0, copyTail(FloatArray(0), 5, tail))
+    }
+
+    @Test
     fun `hear client encodes exact 128000-byte little-endian float32 payload`() {
         assertEquals(2_500, HearClient.TIMEOUT_MS)
         assertEquals(15_000L, HearClient.COOLDOWN_MS)

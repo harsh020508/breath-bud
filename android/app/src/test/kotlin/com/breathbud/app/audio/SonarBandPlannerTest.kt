@@ -50,6 +50,47 @@ class SonarBandPlannerTest {
     }
 
     @Test
+    fun `maxCarrierHz mirrors the C++ 44_1 kHz clamp`() {
+        assertEquals(21_500f, SonarBandPlanner.maxCarrierHz(48_000), 0.01f)
+        assertEquals(19_500f, SonarBandPlanner.maxCarrierHz(44_100), 0.01f)
+        // OboeEngine::adaptBandForRate takes 0.45 * rate when that is lower.
+        assertEquals(18_000f, SonarBandPlanner.maxCarrierHz(40_000), 0.01f)
+        assertEquals(21_500f, SonarBandPlanner.maxCarrierHz(0), 0.01f)
+    }
+
+    @Test
+    fun `a 44_1 kHz plan never repeats a band or exceeds the ceiling`() {
+        val candidates = SonarBandPlanner.candidates(44_100)
+        assertTrue("the sweep still covers the useful band", candidates.size >= 6)
+        assertTrue(candidates.all { it.highHz <= 19_500f + 0.01f })
+        assertTrue(candidates.all { it.widthHz >= 1_000f })
+        // Several top centres used to clamp onto the identical 17.5-19.5 kHz band,
+        // so the sweep "won" with a duplicate and reported a carrier it never emitted.
+        assertEquals(candidates.size, candidates.map { it.lowHz to it.highHz }.toSet().size)
+    }
+
+    @Test
+    fun `a centre above the ceiling slides the window down rather than inverting`() {
+        val (low, high) = SonarBandPlanner.bandForCentre(21_500f, 44_100)
+        assertEquals(19_500f, high, 0.01f)
+        assertEquals(17_500f, low, 0.01f)
+        assertTrue(high > low)
+    }
+
+    @Test
+    fun `controller uses an explicit rate-aware plan`() = runTest {
+        val plan = SonarBandPlanner.candidates(44_100)
+        val seen = mutableListOf<BandCandidate>()
+        val controller = CalibrationController(
+            measureSlot = { candidate -> seen += candidate; BandMeasurement(candidate, 30f, 80, 10) },
+            measureLbt = { 24f to 70 },
+            onProgress = { assertEquals(plan.size, it.total) },
+        )
+        controller.run(MonitorConfig(), plan)
+        assertEquals(plan, seen)
+    }
+
+    @Test
     fun `pick requires SNR and SQI and prefers the highest SNR`() {
         val candidates = SonarBandPlanner.candidates()
         val weak = BandMeasurement(candidates[0], snrDb = 9f, sqi = 90, frames = 10)

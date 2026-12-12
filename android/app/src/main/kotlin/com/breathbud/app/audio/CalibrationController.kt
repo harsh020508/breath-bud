@@ -23,8 +23,11 @@ class CalibrationController(
     private val measureLbt: suspend (BandCandidate) -> Pair<Float, Int>,
     private val onProgress: (CalibrationProgress) -> Unit = {},
 ) {
-    suspend fun run(profile: MonitorConfig): CalibrationResult {
-        val candidates = SonarBandPlanner.candidates()
+    suspend fun run(
+        profile: MonitorConfig,
+        // The plan is rate-dependent: a 44.1 kHz HAL caps at 19.5 kHz.
+        candidates: List<BandCandidate> = SonarBandPlanner.candidates(),
+    ): CalibrationResult {
         if (profile.whiteNoise || profile.hearingAid || profile.ageProfile != AgeProfile.ADULT) {
             val modeB = SonarBandPlanner.modeB()
             onProgress(

@@ -2,6 +2,7 @@
 // ~25 Hz telemetry poll; the audio callback itself never touches the JVM.
 #include <jni.h>
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 
@@ -9,13 +10,21 @@
 
 namespace {
 std::mutex gMutex;
-std::unique_ptr<breathbud::OboeEngine> gEngine;
+std::unique_ptr<breathbud::OboeEngine> gEngineOwner;
+// Published copy for the lock-free getters. `nativeStart` creates the engine on
+// whatever thread starts the night, while the 25 Hz poll coroutine reads
+// sampleRate()/isRunning()/framesProcessed() concurrently. Reading the
+// unique_ptr itself there is a data race on a non-atomic pointer (and a torn read
+// can surface as a bogus 0 Hz sample rate); the atomic load is well defined.
+std::atomic<breathbud::OboeEngine*> gEngine{nullptr};
 
-breathbud::OboeEngine* engine() { return gEngine.get(); }
+breathbud::OboeEngine* engine() { return gEngine.load(std::memory_order_acquire); }
 
 breathbud::OboeEngine* ensureEngineLocked() {
-    if (!gEngine) gEngine = std::make_unique<breathbud::OboeEngine>();
-    return gEngine.get();
+    if (breathbud::OboeEngine* existing = engine()) return existing;
+    gEngineOwner = std::make_unique<breathbud::OboeEngine>();
+    gEngine.store(gEngineOwner.get(), std::memory_order_release);
+    return gEngineOwner.get();
 }
 }  // namespace
 
@@ -46,7 +55,7 @@ Java_com_breathbud_app_audio_NativeAudioBridge_nativeReconfigureBand(JNIEnv*, jo
 JNIEXPORT void JNICALL
 Java_com_breathbud_app_audio_NativeAudioBridge_nativeStop(JNIEnv*, jobject) {
     std::lock_guard<std::mutex> lock(gMutex);
-    if (gEngine) gEngine->stop();
+    if (breathbud::OboeEngine* e = engine()) e->stop();
 }
 
 JNIEXPORT jboolean JNICALL

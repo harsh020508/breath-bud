@@ -117,6 +117,15 @@ def test_sigmoid_and_linear_head_are_exact() -> None:
     assert probs[0] > 0.88 and probs[1] == pytest.approx(0.5)
 
 
+def test_apply_head_reports_a_malformed_head_cleanly() -> None:
+    # A 1-D weights array used to raise IndexError while building the error
+    # message, so the endpoint answered 500 instead of the intended ValueError.
+    with pytest.raises(ValueError, match="2-D"):
+        service.apply_head(np.zeros(4), {"weights": np.zeros(4), "bias": np.zeros(3)})
+    with pytest.raises(ValueError, match="wants 5 features"):
+        service.apply_head(np.zeros(4), {"weights": np.zeros((3, 5)), "bias": np.zeros(3)})
+
+
 def test_service_source_never_writes_audio_to_disk() -> None:
     source = (SERVICE_DIR / "app.py").read_text(encoding="utf-8")
     for pattern in (r"\bopen\(", r"\.write_bytes\(", r"\.write_text\(", r"\btempfile\.", r"\blogging\."):
