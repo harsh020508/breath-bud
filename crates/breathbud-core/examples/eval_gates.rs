@@ -564,6 +564,123 @@ fn gate6_overnight_soak() -> (bool, String) {
     (pass, json)
 }
 
+fn gate7_echo_lag() -> (bool, String) {
+    // Runtime echo-lag search: whole-frame delays 1..=7 must all lock range/BPM.
+    let mut ok = true;
+    let mut worst_err = 0.0f32;
+    let mut min_range = 999.0f32;
+    for lag in 1..=7usize {
+        let mut s = scene_fs(48000.0, 700 + lag as u64);
+        s.echo_lag_frames = lag;
+        s.add(Reflector::breathing(0.60, 0.5, 14.0, 0.012));
+        let mut rig = Rig::new(BreathBudEngine::new(EngineConfig::default()), s);
+        let tel = rig.run(28.0);
+        let err = (tel.bpm - 14.0).abs();
+        worst_err = worst_err.max(err);
+        min_range = min_range.min(tel.locked_range_cm);
+        let passed = tel.state == SentinelState::Monitoring
+            && tel.locked
+            && (tel.locked_range_cm - 60.0).abs() < 8.0
+            && err < 0.5;
+        if !passed {
+            eprintln!("gate7 lag {lag}: state {:?} lock {} rng {:.1} bpm {:.2}", tel.state, tel.locked, tel.locked_range_cm, tel.bpm);
+        }
+        ok &= passed;
+    }
+    // Mode B white noise with lag 2 must also stay calm and accurate.
+    let mut s = scene_fs(48000.0, 801);
+    s.echo_lag_frames = 2;
+    s.add(Reflector::breathing(0.60, 0.5, 26.0, 0.008));
+    let mut rig = Rig::new(BreathBudEngine::new(EngineConfig::infant()), s);
+    let tel = rig.run(32.0);
+    let noise_ok = tel.state == SentinelState::Monitoring
+        && tel.locked
+        && (tel.bpm - 26.0).abs() < 1.0;
+    ok &= noise_ok;
+    let json = format!(
+        "{{\"pass\":{ok},\"lags_checked\":\"1-7\",\"worst_bpm_err\":{worst_err:.3},\"min_locked_cm\":{min_range:.1},\"white_noise_lag2_bpm\":{:.2},\"white_noise_ok\":{noise_ok}}}",
+        tel.bpm
+    );
+    (ok, json)
+}
+
+fn gate8_infant_rate() -> (bool, String) {
+    // Infant tachypnea (70-81 bpm) must not clip every interval into BPM 0 / cough.
+    let mut s = scene_fs(48000.0, 901);
+    s.add(Reflector::breathing(0.60, 0.5, 70.0, 0.006));
+    let mut rig = Rig::new(BreathBudEngine::new(EngineConfig::infant()), s);
+    let mut last = rig.run(35.0);
+    let mut escalations = 0u32;
+    for _ in 0..rig.frames(10.0) {
+        last = rig.step();
+        if last.state == SentinelState::TieredEscalation {
+            escalations += 1;
+        }
+    }
+    let err = (last.bpm - 70.0).abs();
+    let pass = last.state == SentinelState::Monitoring
+        && last.locked
+        && err < 1.5
+        && last.cough_count == 0
+        && escalations == 0;
+    let json = format!(
+        "{{\"pass\":{pass},\"true_bpm\":70.0,\"measured_bpm\":{:.2},\"err\":{err:.2},\"cough_count\":{},\"false_escalations\":{escalations}}}",
+        last.bpm, last.cough_count
+    );
+    (pass, json)
+}
+
+fn gate9_cough_edges() -> (bool, String) {
+    // Acoustic cough count increments once per rising edge with a 1 s refractory,
+    // never once per analysis window.
+    let mut s = scene_fs(48000.0, 1001);
+    s.add(Reflector::breathing(0.60, 0.5, 14.0, 0.008));
+    let mut eng = BreathBudEngine::new(EngineConfig::default());
+    let mut tx = [0.0f32; FRAME_N];
+    eng.copy_tx_frame(&mut tx);
+    let mut rx = [0.0f32; FRAME_N];
+    let dt = s.dt();
+    let mut t = 0.0f32;
+    let mut step = |eng: &mut BreathBudEngine, s: &mut Scene, tx: &mut [f32; FRAME_N], t: &mut f32| {
+        s.render(tx, *t, &mut rx);
+        let tel = eng.process_frame(&rx, tx);
+        *t += dt;
+        tel
+    };
+    let mut tel = FrameTelemetry::default();
+    for _ in 0..(12.0 / dt) as usize {
+        tel = step(&mut eng, &mut s, &mut tx, &mut t);
+    }
+    let baseline = tel.cough_count;
+    // First cough edge.
+    let mut score = PassiveAudioScores::default();
+    score.cough_event = true;
+    eng.update_passive_audio(score);
+    // A second rising edge within 0.2 s must be blocked by the refractory window.
+    score.cough_event = false;
+    eng.update_passive_audio(score);
+    score.cough_event = true;
+    eng.update_passive_audio(score);
+    // Advance >1 s in frames, then a new edge counts.
+    for _ in 0..(1.2 / dt) as usize {
+        tel = step(&mut eng, &mut s, &mut tx, &mut t);
+    }
+    score.cough_event = false;
+    eng.update_passive_audio(score);
+    score.cough_event = true;
+    eng.update_passive_audio(score);
+    // Run one more analysis window to prove analyze() does not inflate the count.
+    for _ in 0..(2.0 / dt) as usize {
+        tel = step(&mut eng, &mut s, &mut tx, &mut t);
+    }
+    let counted = tel.cough_count.saturating_sub(baseline);
+    let pass = baseline == 0 && counted == 2;
+    let json = format!(
+        "{{\"pass\":{pass},\"baseline\":{baseline},\"edge_coughs_counted\":{counted},\"expected\":2}}"
+    );
+    (pass, json)
+}
+
 fn main() {
     let (g1, j1) = gate1_sync_and_fallback();
     let (g2, j2) = gate2_bpm_accuracy_and_drift();
@@ -571,10 +688,13 @@ fn main() {
     let (g4, j4) = gate4_confusion_matrix();
     let (g5, j5) = gate5_dual_band_fusion();
     let (g6, j6) = gate6_overnight_soak();
+    let (g7, j7) = gate7_echo_lag();
+    let (g8, j8) = gate8_infant_rate();
+    let (g9, j9) = gate9_cough_edges();
 
-    let all_pass = g1 && g2 && g3 && g4 && g5 && g6;
+    let all_pass = g1 && g2 && g3 && g4 && g5 && g6 && g7 && g8 && g9;
     println!(
-        "{{\n  \"all_pass\": {all_pass},\n  \"gate_1_sync_fallback\": {j1},\n  \"gate_2_bpm_accuracy_drift\": {j2},\n  \"gate_3_env_rejection\": {j3},\n  \"gate_4_confusion_matrix\": {j4},\n  \"gate_5_dual_band_fusion\": {j5},\n  \"gate_6_overnight_soak\": {j6}\n}}"
+        "{{\n  \"all_pass\": {all_pass},\n  \"gate_1_sync_fallback\": {j1},\n  \"gate_2_bpm_accuracy_drift\": {j2},\n  \"gate_3_env_rejection\": {j3},\n  \"gate_4_confusion_matrix\": {j4},\n  \"gate_5_dual_band_fusion\": {j5},\n  \"gate_6_overnight_soak\": {j6},\n  \"gate_7_echo_lag\": {j7},\n  \"gate_8_infant_rate\": {j8},\n  \"gate_9_cough_edges\": {j9}\n}}"
     );
 
     if !all_pass {

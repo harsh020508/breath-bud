@@ -108,7 +108,11 @@ fun OnboardingScreen(
         }
         Spacer(Modifier.height(16.dp))
         Text(
-            "Audio is never stored. BreathBud keeps a two-second clip in RAM only while it checks a cough or wheeze.",
+            if (draft.hearEndpoint.isNotBlank() && draft.hearConsent) {
+                "Audio is never stored. BreathBud keeps a two-second clip in RAM only while it checks a cough or wheeze. With consent, 2 s anomaly clips go to the configured HeAR endpoint; no other audio leaves the phone."
+            } else {
+                "Audio is never stored. BreathBud keeps a two-second clip in RAM only while it checks a cough or wheeze."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = Bb.Muted,
         )

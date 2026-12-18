@@ -28,6 +28,7 @@ data class AppSettings(
     val patientPhone: String,
     val hearEndpoint: String,
     val hearConsent: Boolean,
+    val hearToken: String = "",
     val calibratedOnce: Boolean,
     val onboarded: Boolean,
     val disclaimerAccepted: Boolean = false,
@@ -85,6 +86,7 @@ class SettingsStore(context: Context) {
             patientPhone = prefs.getString(KEY_PATIENT_PHONE, "").orEmpty(),
             hearEndpoint = prefs.getString(KEY_HEAR_ENDPOINT, "").orEmpty(),
             hearConsent = prefs.getBoolean(KEY_HEAR_CONSENT, false),
+            hearToken = prefs.getString(KEY_HEAR_TOKEN, "").orEmpty(),
             calibratedOnce = prefs.getBoolean(KEY_CALIBRATED, false),
             onboarded = onboarded,
             disclaimerAccepted = disclaimerAccepted,
@@ -113,6 +115,7 @@ class SettingsStore(context: Context) {
             .putString(KEY_PATIENT_PHONE, settings.patientPhone)
             .putString(KEY_HEAR_ENDPOINT, settings.hearEndpoint)
             .putBoolean(KEY_HEAR_CONSENT, settings.hearConsent)
+            .putString(KEY_HEAR_TOKEN, settings.hearToken)
             .putBoolean(KEY_CALIBRATED, settings.calibratedOnce)
             .putBoolean(KEY_ONBOARDED, settings.onboarded)
             .putBoolean(KEY_DISCLAIMER, settings.disclaimerAccepted)
@@ -171,6 +174,7 @@ class SettingsStore(context: Context) {
         private const val KEY_PATIENT_PHONE = "patient_phone"
         private const val KEY_HEAR_ENDPOINT = "hear_endpoint"
         private const val KEY_HEAR_CONSENT = "hear_consent"
+        private const val KEY_HEAR_TOKEN = "hear_token"
         private const val KEY_CALIBRATED = "calibrated_once"
         private const val KEY_ONBOARDED = "onboarded"
         private const val KEY_DISCLAIMER = "disclaimer_accepted"

@@ -11,6 +11,8 @@ export interface ReportInput {
   bpmTrend: Float32Array;
   generatedAt?: Date;
   profile?: string;
+  /** True when 2 s anomaly clips may be sent to the configured HeAR endpoint. */
+  hearUploads?: boolean;
 }
 
 const PAGE_W = 595.28;
@@ -193,7 +195,15 @@ export function buildReportPdf(input: ReportInput): Uint8Array {
   pdf.text(MARGIN, y, 8, 'BreathBud is a safety aid, not a diagnostic device. It does not replace clinical monitoring.', {
     gray: 0.45,
   });
-  pdf.text(MARGIN, y - 11, 8, 'All signal processing ran on this device. No audio was recorded or uploaded.', { gray: 0.45 });
+  pdf.text(
+    MARGIN,
+    y - 11,
+    8,
+    input.hearUploads
+      ? 'Processing ran on this device. With consent, 2 s clips went to the HeAR endpoint.'
+      : 'All signal processing ran on this device. No audio was recorded or uploaded.',
+    { gray: 0.45 },
+  );
   pdf.text(MARGIN, y - 22, 8, 'Passive bioacoustics (0-4 kHz): YAMNet in a worker, 0 bytes of audio saved.', { gray: 0.45 });
 
   const content = pdf.content();

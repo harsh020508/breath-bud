@@ -64,7 +64,36 @@ export function drawWaveformPng(
   ctx.fillText(`last ${Math.round(seconds)} s · chest displacement (mm)`, 20, 34);
 }
 
-/** Render `samples` to a PNG blob. Returns null when the canvas is unavailable. */
+/** Relay limit: the Worker rejects PNGs over 192 KB (binary). Keep a margin. */
+export const MAX_PNG_BYTES = 140 * 1024;
+
+async function renderAt(
+  samples: Float32Array,
+  seconds: number,
+  width: number,
+  height: number,
+): Promise<Blob | null> {
+  if (typeof OffscreenCanvas !== 'undefined') {
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    drawWaveformPng(ctx, samples, width, height, seconds);
+    return await canvas.convertToBlob({ type: 'image/png' });
+  }
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  drawWaveformPng(ctx, samples, width, height, seconds);
+  return await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/png'));
+}
+
+/**
+ * Render `samples` to a PNG blob. Returns null when the canvas is unavailable or
+ * when even the smaller render exceeds MAX_PNG_BYTES (the relay would reject it).
+ */
 export async function renderWaveformPng(
   samples: Float32Array,
   seconds = 30,
@@ -72,21 +101,11 @@ export async function renderWaveformPng(
   height = 300,
 ): Promise<Blob | null> {
   try {
-    if (typeof OffscreenCanvas !== 'undefined') {
-      const canvas = new OffscreenCanvas(width, height);
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return null;
-      drawWaveformPng(ctx, samples, width, height, seconds);
-      return await canvas.convertToBlob({ type: 'image/png' });
-    }
-    if (typeof document === 'undefined') return null;
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-    drawWaveformPng(ctx, samples, width, height, seconds);
-    return await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/png'));
+    const full = await renderAt(samples, seconds, width, height);
+    if (full && full.size <= MAX_PNG_BYTES) return full;
+    const small = await renderAt(samples, seconds, Math.max(320, Math.round(width * 0.6)), Math.max(120, Math.round(height * 0.6)));
+    if (small && small.size <= MAX_PNG_BYTES) return small;
+    return null;
   } catch {
     return null;
   }

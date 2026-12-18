@@ -2,6 +2,40 @@
 
 All notable changes to BreathBud are documented in this file.
 
+## [1.0.2] - 2026-12-15
+
+Audit follow-up release: shared core fixes across Rust, web, Android, relay and HeAR. No ABI change (WASM ABI 4, FFI ABI 5, 40-field telemetry).
+
+### Fixed
+- **Core DSP (`crates/breathbud-core`):**
+  - Replaced the fixed `TX_LAG=1` echo cancellation with a runtime lag search over 1–7 frames, scored by CIR peak-to-floor. It searches during calibration and re-searches when the score drops below 50% for 10 frames.
+  - `range_engine`: `k0` stays in the 0–20 cm window, uses a median noise floor, accepts a peak only above threshold, and returns `-1` when unlocked. `track_k0` follows ±2 cm with hysteresis; fault and recalibration re-acquire.
+  - Age-aware BPM floor from `AgeProfile::max_bpm` (adult 50, child 60, infant 85), so fast infant rates are not clamped to 0 or counted as coughs.
+  - Cough count now uses only acoustic cough edges with a 1 s refractory; per-window cough counting is removed.
+  - Sentinel: fault clear enters `CALIBRATING` for 3 s (1 s in demo) before `MONITORING`; `BED_EMPTY` return needs 2 breaths; sustained motion for 1 s cancels `TIERED_ESCALATION` with `Event::Canceled`.
+  - `BinLock` lock gate, adaptive TX gain (0.05–0.75), BCG gating to apnea/low-motion windows, and live `FRAME_RATE_HZ`.
+  - `sim::Scene` has `echo_lag_frames` (default 1). New `echo_lag.rs` tests and gates 7–9 in `eval_gates`.
+- **Web PWA (`web/`):**
+  - LBT reports `peakHz`; `selectBand` skips occupied sub-bands (500 Hz guard) and falls back to white noise when none is free; onboarding shows the chosen band in Hz.
+  - `WorkletBridge.resume()` runs on visibility and the first pointer/keyboard event.
+  - Realtime reconnects forever with 1–30 s backoff, survives factory failure and `onerror`, and marks live only on the join ref with `status:"ok"`.
+  - Output route guard forces the default speaker where supported and states that a headset is connected instead of claiming it is active.
+  - Privacy text and PDF footer are conditional on `VITE_HEAR_ENDPOINT` (HeAR + cloud): only 2 s anomaly clips go to the configured endpoint.
+  - Upload generation counter stops late `start()` writes after `stop()`/`finish()`.
+  - Local escalation cancels when the core leaves `TIERED_ESCALATION` or emits `Canceled`.
+  - iOS Add-to-Home-Screen hint, `—` frame time fallback, 140 KB PNG cap with smaller re-render.
+- **Android (`android/`):**
+  - Replaced the one-pole passive resampler with a 63-tap, 32-phase windowed-sinc FIR (7 kHz cutoff) for 48/44.1 kHz → 16 kHz.
+  - Stale telemetry guard (unchanged `frame` for 500 ms → log + reopen input).
+  - Escalation ack race guarded by `EscalationGate`; Telegram sends `sendPhoto` multipart with `sendMessage` fallback.
+  - Caregiver socket reconnects with 1–30 s backoff and joins only on the matching ref `status:"ok"`.
+  - Speaker route request plus Bluetooth/headset warning; vendor battery-settings deep links with fallback; audio-focus loss log and refocus retry.
+  - Morning PDF uses age-profile ranges and conditional HeAR privacy footer; HeAR `X-Hear-Token` setting.
+- **Relay & HeAR (`cloudflare-worker/`, `hear-service/`):**
+  - Worker global per-isolate cap of 120 alerts/hour across pair codes; trust model documented in code.
+  - Optional `HEAR_SHARED_SECRET` requires `X-Hear-Token`; default off. Health reports `token_required`.
+- **Bench (`bench/evaluate_suite.py`):** scorecard includes gates 7–9.
+
 ## [1.0.1] - 2026-12-12
 
 Hardening release addressing 43 defects uncovered across two adversarial audit-and-fix cycles.

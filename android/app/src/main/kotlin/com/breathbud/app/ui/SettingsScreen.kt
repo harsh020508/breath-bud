@@ -249,9 +249,13 @@ fun SettingsScreen(
                     draft = draft.copy(hearEndpoint = it)
                 }
                 Spacer(Modifier.height(8.dp))
+                SettingsField("HeAR shared token (optional)", draft.hearToken) {
+                    draft = draft.copy(hearToken = it)
+                }
+                Spacer(Modifier.height(8.dp))
                 SettingsToggle(
                     "Allow 2 s anomaly upload to HeAR",
-                    "Sends a 128 KB RAM clip at most once every 15 s only on local YAMNet wheeze/gasp/cough.",
+                    "Sends a 128 KB RAM clip at most once every 15 s only on local YAMNet wheeze/gasp/cough. No other audio leaves the phone.",
                     draft.hearConsent,
                 ) {
                     draft = draft.copy(hearConsent = it)

@@ -215,6 +215,12 @@ pub struct Sentinel {
     t_clear: f32,
     t_breaths: u8,
     t_last_breath: f32,
+    /// Seconds the current calibration/recalibration state needs.
+    t_calib_need: f32,
+    /// Consecutive valid breaths seen while waiting to return to bed.
+    t_return_breaths: u8,
+    /// Seconds of sustained motion during an escalation.
+    t_motion: f32,
     pub fall_timer_left: f32,
     escalate_elapsed: f32,
     last_bpm: f32,
@@ -236,6 +242,9 @@ impl Sentinel {
             t_clear: 0.0,
             t_breaths: 0,
             t_last_breath: 0.0,
+            t_calib_need: timings.calib_s,
+            t_return_breaths: 0,
+            t_motion: 0.0,
             fall_timer_left: 0.0,
             escalate_elapsed: 0.0,
             last_bpm: 0.0,
@@ -251,6 +260,8 @@ impl Sentinel {
     fn enter(&mut self, s: SentinelState, ev: Event) -> Event {
         self.state = s;
         self.t_state = 0.0;
+        self.t_motion = 0.0;
+        self.t_return_breaths = 0;
         ev
     }
 
@@ -291,7 +302,10 @@ impl Sentinel {
                 if self.t_clear >= 3.0 {
                     self.t_clear = 0.0;
                     self.fault = FaultCode::None;
-                    event = self.enter(SentinelState::Monitoring, Event::FaultCleared);
+                    // PRD 9.1: fault cleared + 3 s recalibration, then monitoring.
+                    self.t_calib_need = if self.timings.demo { 1.0 } else { 3.0 };
+                    self.t_state = 0.0;
+                    event = self.enter(SentinelState::Calibrating, Event::FaultCleared);
                 }
             } else {
                 self.t_clear = 0.0;
@@ -310,7 +324,9 @@ impl Sentinel {
 
         match self.state {
             SentinelState::Calibrating => {
-                if self.t_state >= self.timings.calib_s && input.sqi >= 50 {
+                let need = self.timings.calib_s.max(self.t_calib_need);
+                if self.t_state >= need && input.sqi >= 50 {
+                    self.t_calib_need = self.timings.calib_s;
                     event = self.enter(SentinelState::Monitoring, Event::Calibrated);
                 }
             }
@@ -380,15 +396,40 @@ impl Sentinel {
             }
             SentinelState::BedEmpty => {
                 self.fall_timer_left = (self.fall_timer_left - dt).max(0.0);
+                // Returning to bed needs two valid breaths, not just a body echo.
                 if !input.exit_signature && input.bg_delta < 0.5 * self.exit_threshold() {
-                    event = self.enter(SentinelState::Monitoring, Event::ReturnedToBed);
-                } else if self.fall_timer_left <= 0.0 {
+                    if input.breath_detected {
+                        self.t_return_breaths = self.t_return_breaths.saturating_add(1);
+                        if self.t_return_breaths >= 2 {
+                            self.t_return_breaths = 0;
+                            event = self.enter(SentinelState::Monitoring, Event::ReturnedToBed);
+                            return self.out(event);
+                        }
+                    }
+                } else {
+                    self.t_return_breaths = 0;
+                }
+                if self.fall_timer_left <= 0.0 {
                     self.fall_timer_left = f32::INFINITY;
                     event = Event::FallCheckDue;
                 }
             }
             SentinelState::TieredEscalation => {
                 self.escalate_elapsed += dt;
+                // PRD 9.2: deliberate movement auto-cancels cleanly. Debounce so
+                // one sonar hiccup cannot cancel; one second of motion is enough.
+                if input.motion > 0.0 {
+                    self.t_motion += dt;
+                    if self.t_motion >= 1.0 {
+                        self.t_breaths = 0;
+                        self.tier = 0;
+                        self.escalate_elapsed = 0.0;
+                        event = self.enter(SentinelState::Monitoring, Event::Canceled);
+                        return self.out(event);
+                    }
+                } else {
+                    self.t_motion = 0.0;
+                }
                 if input.breath_detected {
                     self.t_breaths = self.t_breaths.saturating_add(1);
                     if self.t_breaths >= 3 {
@@ -714,6 +755,92 @@ mod tests {
         assert_eq!(s.acknowledge(), Event::Canceled);
         assert_eq!(s.t_brady, 0.0);
         assert_eq!(s.t_tachy, 0.0);
+    }
+
+    #[test]
+    fn fault_clear_enters_three_second_recalibration() {
+        let mut s = Sentinel::new(Timings::production());
+        let mut inp = calm_input();
+        for _ in 0..200 {
+            s.step(&inp);
+        }
+        inp.muted = true;
+        assert_eq!(s.step(&inp).state, SentinelState::SensorFault);
+        inp.muted = false;
+        let mut cleared = false;
+        for _ in 0..200 {
+            let out = s.step(&inp);
+            if out.event == Event::FaultCleared {
+                cleared = true;
+                assert_eq!(out.state, SentinelState::Calibrating);
+                break;
+            }
+        }
+        assert!(cleared, "fault never cleared");
+        // Must stay in Calibrating for 3 s before Monitoring.
+        let mut cal_s = 0.0f32;
+        let mut went_monitoring = false;
+        for _ in 0..300 {
+            cal_s += inp.dt;
+            let out = s.step(&inp);
+            if out.state == SentinelState::Monitoring {
+                went_monitoring = true;
+                break;
+            }
+        }
+        assert!(went_monitoring);
+        assert!(cal_s >= 2.9, "recalibration took {cal_s:.2} s, expected 3 s");
+    }
+
+    #[test]
+    fn bed_empty_return_needs_two_breaths() {
+        let mut s = Sentinel::new(Timings::production());
+        let mut inp = calm_input();
+        for _ in 0..200 {
+            s.step(&inp);
+        }
+        // Force BedEmpty through the motion + exit signature path.
+        inp.motion = 1.0;
+        inp.exit_signature = true;
+        let out = s.step(&inp);
+        assert_eq!(out.state, SentinelState::MotionPause);
+        let _ = out;
+        s.step(&inp);
+        assert_eq!(s.state, SentinelState::BedEmpty);
+        inp.motion = 0.0;
+        inp.exit_signature = false;
+        inp.bg_delta = 0.0;
+        inp.breath_detected = true;
+        let out1 = s.step(&inp);
+        assert_eq!(out1.state, SentinelState::BedEmpty, "one breath must not return to bed");
+        let out2 = s.step(&inp);
+        assert_eq!(out2.state, SentinelState::Monitoring);
+        assert_eq!(out2.event, Event::ReturnedToBed);
+    }
+
+    #[test]
+    fn sustained_motion_cancels_escalation() {
+        let mut s = Sentinel::new(Timings::production());
+        let mut inp = calm_input();
+        for _ in 0..200 {
+            s.step(&inp);
+        }
+        inp.apnea_s = 20.0;
+        let out = s.step(&inp);
+        assert_eq!(out.state, SentinelState::TieredEscalation);
+        inp.motion = 1.0;
+        let mut cancelled = false;
+        let mut elapsed = 0.0f32;
+        for _ in 0..80 {
+            elapsed += inp.dt;
+            let out = s.step(&inp);
+            if out.state == SentinelState::Monitoring && out.event == Event::Canceled {
+                cancelled = true;
+                break;
+            }
+        }
+        assert!(cancelled, "motion never cancelled escalation");
+        assert!(elapsed >= 0.9 && elapsed < 1.2, "cancel at {elapsed:.2} s");
     }
 
     #[test]

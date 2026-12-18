@@ -3,7 +3,7 @@ import { BreathBudAudio, type WorkletFrame } from './audio/WorkletBridge';
 import { BioacousticsSession } from './bioacoustics/bridge';
 import type { BioacousticScores } from './bioacoustics/types';
 import { mergeLbt, lbtFromSpectrum, runSweep, type LbtReport } from './calibration/measure';
-import { checkRoute, type RouteReport } from './calibration/route';
+import { checkRoute, forceSpeakerSink, type RouteReport } from './calibration/route';
 import { selectBand, type BandChoice, type SweepPoint } from './calibration/sweep';
 import { isTtsBlocked, RoomSiren, speak, stopSpeech } from './escalation/audio';
 import { LocalEscalation } from './escalation/localEscalation';
@@ -149,6 +149,25 @@ export function App() {
     [pushLog],
   );
 
+  // Mobile browsers suspend the AudioContext on lock or a switch away. Resume it
+  // when the page is visible again and on the first user gesture.
+  useEffect(() => {
+    const wake = () => {
+      if (audioRef.current) void audioRef.current.resume();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') wake();
+    };
+    window.addEventListener('pointerdown', wake);
+    window.addEventListener('keydown', wake);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('pointerdown', wake);
+      window.removeEventListener('keydown', wake);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
+
   useEffect(() => {
     const up = new CloudUplink({ onStatus: pushLog });
     uplink.current = up;
@@ -252,6 +271,7 @@ export function App() {
       const audio = await BreathBudAudio.create();
       audioRef.current = audio;
       sampleRateRef.current = audio.sampleRate;
+      void forceSpeakerSink(audio.ctx);
       audio.onStatus((s) => setStatus(s.message));
       // Subscribe before the engine starts: `start()` resolves only after the
       // worklet is already producing frames, so registering afterwards dropped
@@ -265,12 +285,17 @@ export function App() {
       if (!routeReport.ok) throw new Error(routeReport.reason);
 
       setStep({ index: 2, total: 5, label: 'Listening before talking (500 ms)…', ratio: 0.3 });
-      const reports: LbtReport[] = [];
-      for (let i = 0; i < 5; i++) {
-        reports.push(lbtFromSpectrum(audio.readSpectrum(), audio.sampleRate));
-        await new Promise((r) => window.setTimeout(r, 100));
-      }
-      const lbtReport = mergeLbt(reports);
+      const runLbt = async (): Promise<LbtReport> => {
+        const reports: LbtReport[] = [];
+        for (let i = 0; i < 5; i++) {
+          reports.push(lbtFromSpectrum(audio.readSpectrum(), audio.sampleRate));
+          await new Promise((r) => window.setTimeout(r, 100));
+        }
+        return mergeLbt(reports);
+      };
+      const lbtReport = await runLbt();
+      // Frequencies already busy; selectBand skips any window that overlaps one.
+      const occupied: number[] = lbtReport.occupied ? [lbtReport.peakHz] : [];
       setLbt(lbtReport);
 
       const forceNoise = settings.whiteNoise || settings.hearingAid || settings.age !== 0;
@@ -304,7 +329,7 @@ export function App() {
             },
           },
         );
-        band = selectBand(points, { sampleRate: audio.sampleRate });
+        band = selectBand(points, { sampleRate: audio.sampleRate, occupiedHz: occupied });
       }
       setChoice(band);
       pushLog(band.reason);
@@ -392,6 +417,7 @@ export function App() {
         sampleRate: audio.sampleRate,
         cpap: settings.cpap,
         hearEndpoint: import.meta.env.VITE_HEAR_ENDPOINT ?? '',
+        hearToken: import.meta.env.VITE_HEAR_TOKEN ?? '',
         onScores: (s) => {
           passiveRef.current = s;
           audio.setPassiveAudio(s);
@@ -449,6 +475,7 @@ export function App() {
       waveform: recorder.current.waveform(),
       bpmTrend: recorder.current.bpmTrend(),
       profile: profileLabel(settings),
+      hearUploads: Boolean(import.meta.env.VITE_HEAR_ENDPOINT),
     });
     downloadReport(bytes);
   }, [settings, summary]);

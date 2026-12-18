@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.breathbud.app.battery.BatterySettingsLauncher
 import com.breathbud.app.report.MorningPdfGenerator
 import com.breathbud.app.service.BreathBudMonitorService
 import com.breathbud.app.state.AppSettings
@@ -161,10 +162,8 @@ private fun BreathBudRoot(store: SettingsStore) {
             !settings.onboarded -> OnboardingScreen(
                 initial = settings,
                 onOpenBatterySettings = {
-                    runCatching {
-                        context.startActivity(
-                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
-                        )
+                    if (!BatterySettingsLauncher.open(context)) {
+                        MonitorStore.log("Could not open battery settings. Open them from system Settings.")
                     }
                 },
                 onComplete = { updated ->
@@ -179,6 +178,7 @@ private fun BreathBudRoot(store: SettingsStore) {
             )
 
             !micGranted -> PermissionScreen(
+                hearUploads = settings.hearEndpoint.isNotBlank() && settings.hearConsent,
                 onRequest = {
                     val permissions = buildList {
                         add(Manifest.permission.RECORD_AUDIO)
@@ -229,6 +229,7 @@ private fun BreathBudRoot(store: SettingsStore) {
                                 summary,
                                 state.shareToken,
                                 state.pairCode,
+                                hearUploads = settings.hearEndpoint.isNotBlank() && settings.hearConsent,
                             )
                         }.onFailure {
                             MonitorStore.log("Report could not be shared: ${it.message}")
@@ -315,6 +316,7 @@ private fun BreathBudRoot(store: SettingsStore) {
         // background event (PRD 7.1).
         StartNightOverlay(
             demo = settings.demo,
+            hearUploads = settings.hearEndpoint.isNotBlank() && settings.hearConsent,
             error = state.lastError,
             sensorFault = state.sensorFault,
             statusLine = state.statusLine,
@@ -333,6 +335,7 @@ private fun BreathBudRoot(store: SettingsStore) {
 @Composable
 private fun StartNightOverlay(
     demo: Boolean,
+    hearUploads: Boolean,
     error: String?,
     sensorFault: Boolean,
     statusLine: String,
@@ -357,7 +360,11 @@ private fun StartNightOverlay(
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            if (demo) "Demo ladder: the cascade delays are 10 s." else "Audio stays in RAM. 0 bytes audio saved.",
+            when {
+                demo -> "Demo ladder: the cascade delays are 10 s."
+                hearUploads -> "Audio stays in RAM. With consent, 2 s anomaly clips go to the configured HeAR endpoint; no other audio leaves the phone."
+                else -> "Audio stays in RAM. 0 bytes audio saved."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = Bb.Muted,
         )
@@ -385,7 +392,11 @@ private fun StartNightOverlay(
 }
 
 @Composable
-private fun PermissionScreen(onRequest: () -> Unit, onOpenSettings: () -> Unit) {
+private fun PermissionScreen(
+    hearUploads: Boolean,
+    onRequest: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -404,7 +415,11 @@ private fun PermissionScreen(onRequest: () -> Unit, onOpenSettings: () -> Unit) 
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "Audio is processed in RAM and never stored. Nothing is uploaded.",
+            if (hearUploads) {
+                "Audio is processed in RAM and never stored. With consent, 2 s anomaly clips go to the configured HeAR endpoint; no other audio leaves the phone."
+            } else {
+                "Audio is processed in RAM and never stored. Nothing is uploaded."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = Bb.Muted,
         )

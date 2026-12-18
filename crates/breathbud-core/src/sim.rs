@@ -98,6 +98,13 @@ pub struct Scene {
     pub noise: f32,
     /// Direct path position in samples (loopback latency).
     pub latency_bins: f32,
+    /// Whole-frame echo lag: the received frame echoes the transmit frame from
+    /// this many frames ago. 1 matches the original rig; 2..=7 models OS/HAL
+    /// ring buffering and is what the engine now discovers at runtime.
+    pub echo_lag_frames: usize,
+    tx_hist: Vec<f32>,
+    tx_head: usize,
+    tx_filled: usize,
     /// Direct path amplitude: 1.0 normal, 0.0 for a muted speaker / blocked mic.
     pub direct_gain: f32,
     /// Standard deviation of the per-frame latency jitter, in samples.
@@ -161,6 +168,10 @@ impl Scene {
             reflectors: Vec::with_capacity(count),
             noise: 0.001,
             latency_bins: 40.0,
+            echo_lag_frames: 1,
+            tx_hist: vec![0.0f32; n * 8],
+            tx_head: 0,
+            tx_filled: 0,
             direct_gain: 1.0,
             k0_jitter: 0.0,
             body_gain: vec![1.0; count],
@@ -182,12 +193,31 @@ impl Scene {
         }
     }
 
-    /// Render the echo of `tx` (the frame played one frame earlier) at time `t`.
+    /// Render the echo of the transmit frame `echo_lag_frames` frames old at time `t`.
+    /// The caller passes the frame it played one frame earlier; lag 1 echoes it as is.
     pub fn render(&mut self, tx: &[f32], t: f32, out: &mut [f32]) {
         let n = self.n.min(out.len()).min(tx.len());
         for v in out.iter_mut() {
             *v = 0.0;
         }
+
+        // Push the input into the 8-frame history ring.
+        let slot = self.tx_head;
+        self.tx_hist[slot * n..(slot + 1) * n].copy_from_slice(&tx[..n]);
+        self.tx_head = (slot + 1) % 8;
+        self.tx_filled = (self.tx_filled + 1).min(8);
+
+        let lag = self.echo_lag_frames.clamp(1, 8);
+        if lag > self.tx_filled {
+            // Not enough history yet: only noise.
+            for v in out[..n].iter_mut() {
+                *v += self.noise * self.rng.next_unit();
+            }
+            self.frame += 1;
+            return;
+        }
+        let idx = (slot + 8 - (lag - 1)) % 8;
+        let echoed = &self.tx_hist[idx * n..(idx + 1) * n];
 
         let jitter = if self.k0_jitter > 0.0 {
             self.k0_jitter * self.rng.next_unit()
@@ -196,7 +226,7 @@ impl Scene {
         };
         let direct = self.latency_bins + jitter;
         if self.direct_gain > 0.0 {
-            add_delayed(&tx[..n], &mut out[..n], direct, self.direct_gain);
+            add_delayed(echoed, &mut out[..n], direct, self.direct_gain);
         }
 
         for i in 0..self.reflectors.len() {
@@ -207,7 +237,7 @@ impl Scene {
             }
             if let Some(range) = r.range_at(t) {
                 let d = 2.0 * range / crate::SPEED_OF_SOUND * self.fs;
-                add_delayed(&tx[..n], &mut out[..n], direct + d, r.amp * gain);
+                add_delayed(echoed, &mut out[..n], direct + d, r.amp * gain);
             }
         }
 

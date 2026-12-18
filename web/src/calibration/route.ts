@@ -16,6 +16,25 @@ export interface RouteReport {
 const HEADSET_PATTERN =
   /(airpods|bluetooth|\bbuds\b|\bbeats\b|headphone|headset|\bjabra\b|\bbose\b|soundcore|galaxy buds|freebuds|wh-\d|wf-\d)/i;
 
+/**
+ * Best effort: force this AudioContext output to the default speaker where the
+ * browser supports setSinkId (Chromium). Returns true when the call succeeded.
+ * Browsers that do not expose the method return false; the label guard still
+ * warns the user about connected headsets.
+ */
+export async function forceSpeakerSink(ctx: AudioContext): Promise<boolean> {
+  const target = ctx as unknown as {
+    setSinkId?: (id: string | { type: 'none' }) => Promise<void>;
+  };
+  if (typeof target.setSinkId !== 'function') return false;
+  try {
+    await target.setSinkId('default');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function checkRoute(devices: DeviceInfoLike[]): RouteReport {
   const outputs = devices.filter((d) => d.kind === 'audiooutput');
   const inputs = devices.filter((d) => d.kind === 'audioinput');
@@ -26,7 +45,7 @@ export function checkRoute(devices: DeviceInfoLike[]): RouteReport {
     return {
       ok: false,
       label: badOutput.label,
-      reason: `"${badOutput.label}" is routing audio away from the phone speaker. Disconnect it, then calibrate again.`,
+      reason: `A headset or Bluetooth device is connected ("${badOutput.label}"). Browsers do not tell us which output is active, so disconnect it before you calibrate.`,
     };
   }
   if (all.length > 0 && all.every((d) => d.label === '')) {
@@ -37,7 +56,7 @@ export function checkRoute(devices: DeviceInfoLike[]): RouteReport {
     return {
       ok: false,
       label: badInput.label,
-      reason: `"${badInput.label}" is the active microphone. Use the phone's own microphone.`,
+      reason: `A headset microphone is connected ("${badInput.label}"). Use the phone's own microphone.`,
     };
   }
   return { ok: true, label: outputs[0]?.label || 'Default speaker', reason: 'Phone speaker and microphone.' };

@@ -89,6 +89,7 @@ export function encodeTelemetry(pairCode: string, telemetry: Telemetry1Hz, ref: 
 export class RealtimeChannel {
   private socket: SocketLike | null = null;
   private ref = 0;
+  private joinRef = '';
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private closed = false;
   private joined = false;
@@ -100,22 +101,22 @@ export class RealtimeChannel {
   connect(): void {
     if (this.closed || this.socket) return;
     const factory = this.options.socketFactory ?? defaultSocketFactory;
-    if (!factory) return;
     this.options.onConnection?.('connecting');
-    let socket: SocketLike | null;
+    let socket: SocketLike | null = null;
     try {
       socket = factory(realtimeUrl(CLOUD_CONFIG.supabaseUrl, CLOUD_CONFIG.supabaseAnonKey));
     } catch {
-      this.options.onConnection?.('closed');
-      return;
+      socket = null;
     }
     if (!socket) {
+      // The factory failed (offline, blocked, missing WebSocket): retry with
+      // backoff instead of giving up forever on the first attempt.
       this.options.onConnection?.('closed');
+      this.scheduleReconnect();
       return;
     }
     this.socket = socket;
     socket.onopen = () => {
-      this.attempts = 0;
       this.join();
     };
     socket.onmessage = (event) => {
@@ -123,15 +124,19 @@ export class RealtimeChannel {
       const telemetry = parseBroadcastMessage(event.data);
       if (telemetry) this.options.onTelemetry(telemetry);
       if (event.data.includes('phx_reply')) this.noteReply(event.data);
-      if (event.data === '{}' || event.data.includes('phx_close')) this.markClosed();
+      if (event.data === '{}' || event.data.includes('phx_close')) {
+        // Server closed the socket: reconnect.
+        this.scheduleReconnect();
+      }
     };
     socket.onclose = () => this.scheduleReconnect();
-    socket.onerror = () => this.markClosed();
+    socket.onerror = () => this.scheduleReconnect();
   }
 
   private join(): void {
     if (!this.socket) return;
     const ref = String(++this.ref);
+    this.joinRef = ref;
     this.socket.send(
       JSON.stringify({
         topic: topicFor(this.options.pairCode),
@@ -148,9 +153,24 @@ export class RealtimeChannel {
   }
 
   private noteReply(raw: string): void {
-    if (!this.joined && raw.includes('"status":"ok"')) {
+    if (this.joined) return;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    // Only the reply to our own join request counts; heartbeat replies and
+    // broadcast acks also carry "status":"ok" on the wire.
+    if (typeof parsed.ref !== 'string' || parsed.ref !== this.joinRef) return;
+    const payload = parsed.payload as Record<string, unknown> | undefined;
+    const status = typeof payload?.status === 'string' ? payload.status : '';
+    if (status === 'ok') {
       this.joined = true;
+      this.attempts = 0;
       this.options.onConnection?.('live');
+    } else if (status === 'error') {
+      this.scheduleReconnect();
     }
   }
 
@@ -160,15 +180,27 @@ export class RealtimeChannel {
   }
 
   private scheduleReconnect(): void {
-    if (this.closed) return;
+    if (this.closed || this.retryTimer) return;
     this.markClosed();
+    const old = this.socket;
     this.socket = null;
     if (this.heartbeat) {
       clearInterval(this.heartbeat);
       this.heartbeat = null;
     }
-    if (this.attempts >= 5) return;
-    const delay = Math.min(30_000, 1500 * 2 ** this.attempts);
+    if (old) {
+      old.onopen = null;
+      old.onmessage = null;
+      old.onclose = null;
+      old.onerror = null;
+      try {
+        old.close();
+      } catch {
+        // Already gone.
+      }
+    }
+    // Bounded backoff 1..30 s, retried for the whole night (never give up).
+    const delay = Math.min(30_000, 1_000 * 2 ** Math.min(this.attempts, 5));
     this.attempts += 1;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;

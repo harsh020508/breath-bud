@@ -66,7 +66,7 @@ function windowsFor(points: SweepPoint[], minStart: number, maxStart: number): W
  */
 export function selectBand(
   points: SweepPoint[],
-  opts: { sampleRate?: number; minSnrDb?: number; minCarrierHz?: number } = {},
+  opts: { sampleRate?: number; minSnrDb?: number; minCarrierHz?: number; occupiedHz?: number[] } = {},
 ): BandChoice {
   const sampleRate = opts.sampleRate ?? 48000;
   const minSnr = opts.minSnrDb ?? MIN_USABLE_SNR_DB;
@@ -93,8 +93,21 @@ export function selectBand(
     return fallback(`No 2.0 kHz window fits between ${minCarrier / 1000} and ${maxCarrier / 1000} kHz.`);
   }
 
-  candidates.sort((a, b) => b.score - a.score || a.start - b.start);
-  const best = candidates[0];
+  // LBT sub-band hopping: a window that overlaps an occupied frequency (with
+  // 500 Hz guard on each side) is skipped when a free window exists.
+  const occupied = (opts.occupiedHz ?? []).filter((f) => Number.isFinite(f) && f > 0);
+  const isBusy = (start: number) =>
+    occupied.some((f) => f >= start - 500 && f <= start + WINDOW_HZ + 500);
+  const free = candidates.filter((c) => !isBusy(c.start));
+
+  if (free.length === 0 && occupied.length > 0) {
+    return fallback(
+      'Every ultrasonic sub-band is occupied by another source. Hopped to 6-16 kHz white noise.',
+    );
+  }
+  const usable = free.length > 0 ? free : candidates;
+  usable.sort((a, b) => b.score - a.score || a.start - b.start);
+  const best = usable[0];
 
   if (best.min < minSnr) {
     return fallback(

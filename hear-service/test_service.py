@@ -88,6 +88,35 @@ def test_verify_audio_rejects_a_short_clip() -> None:
     assert res.status_code == 422
 
 
+def test_shared_secret_gate_is_optional_and_enforced_when_set(monkeypatch) -> None:
+    client = client_for_unavailable()
+    headers = {
+        "content-type": "application/octet-stream",
+        "x-sample-rate": "16000",
+        "x-samples": "32000",
+    }
+    monkeypatch.delenv("HEAR_SHARED_SECRET", raising=False)
+    res = client.post("/verify-audio", content=PAYLOAD, headers=headers)
+    assert res.status_code == 503  # gate off: reaches the unavailable backend
+
+    monkeypatch.setenv("HEAR_SHARED_SECRET", "s3cret-token")
+    res = client.post("/verify-audio", content=PAYLOAD, headers=headers)
+    assert res.status_code == 401
+    res = client.post(
+        "/verify-audio",
+        content=PAYLOAD,
+        headers={**headers, "x-hear-token": "wrong"},
+    )
+    assert res.status_code == 401
+    res = client.post(
+        "/verify-audio",
+        content=PAYLOAD,
+        headers={**headers, "x-hear-token": "s3cret-token"},
+    )
+    assert res.status_code == 503
+    assert client.get("/health").json()["token_required"] is True
+
+
 def test_cors_preflight_is_allowed() -> None:
     client = client_for_unavailable()
     res = client.options(

@@ -22,6 +22,8 @@ export interface HearOptions {
   cooldownMs?: number;
   breakerMs?: number;
   maxFailures?: number;
+  /** Optional shared secret; sent as X-Hear-Token when the service requires it. */
+  token?: string;
 }
 
 export const HEAR_TIMEOUT_MS = 2500;
@@ -40,6 +42,7 @@ export class HearClient {
   readonly cooldownMs: number;
   readonly breakerMs: number;
   readonly maxFailures: number;
+  readonly token: string;
 
   state: HearState = 'off';
   private lastAttempt = Number.NEGATIVE_INFINITY;
@@ -53,6 +56,7 @@ export class HearClient {
     this.cooldownMs = opts.cooldownMs ?? HEAR_COOLDOWN_MS;
     this.breakerMs = opts.breakerMs ?? HEAR_BREAKER_MS;
     this.maxFailures = opts.maxFailures ?? 2;
+    this.token = (opts.token ?? '').trim();
     if (!this.endpoint) this.state = 'off';
   }
 
@@ -98,6 +102,7 @@ export class HearClient {
           'x-sample-rate': String(SAMPLE_RATE_16K),
           'x-samples': String(copy.length),
           'x-breathbud-stage': '4',
+          ...(this.token ? { 'x-hear-token': this.token } : {}),
         },
         body: copy.buffer,
         signal: controller.signal,

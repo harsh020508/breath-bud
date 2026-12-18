@@ -51,6 +51,8 @@ export class CloudUplink {
   private activeAlertId: string | null = null;
   private sessionUpserted = false;
   private stopped = false;
+  /** Guards async start() against a finish()/stop() that lands mid-flight. */
+  private generation = 0;
 
   constructor(private deps: UplinkDeps = {}) {}
 
@@ -67,6 +69,7 @@ export class CloudUplink {
   }
 
   async start(options: UplinkOptions): Promise<void> {
+    const gen = ++this.generation;
     this.options = options;
     this.stopped = false;
     this.status = 'CALIBRATING';
@@ -78,11 +81,16 @@ export class CloudUplink {
 
     try {
       await this.upsertCurrentSession(options);
+      if (gen !== this.generation || this.stopped) return;
       this.lastHeartbeat = this.now();
       this.deps.onStatus?.('Cloud session published. Caregivers can pair.');
     } catch {
+      if (gen !== this.generation || this.stopped) return;
       this.deps.onStatus?.('Cloud session unavailable. Local alarms still work.');
     }
+    // finish()/stop() may have run while the upsert was in flight: never open a
+    // live channel after the night has ended.
+    if (gen !== this.generation || this.stopped) return;
 
     this.channel = new RealtimeChannel({
       pairCode: options.pairCode,
@@ -187,6 +195,7 @@ export class CloudUplink {
   async finish(summary: OvernightSummary, shareToken: string): Promise<void> {
     const options = this.options;
     if (!options) return;
+    this.generation += 1;
     this.stopped = true;
     this.channel?.close();
     this.channel = null;
@@ -220,6 +229,7 @@ export class CloudUplink {
   }
 
   stop(): void {
+    this.generation += 1;
     this.stopped = true;
     this.channel?.close();
     this.channel = null;

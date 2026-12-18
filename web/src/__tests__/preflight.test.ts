@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { bandSnrDb, lbtFromSpectrum, mergeLbt, runSweep, type SweepProbe } from '../calibration/measure';
 import { checkRoute } from '../calibration/route';
-import { sweepFrequencies } from '../calibration/sweep';
+import { selectBand, sweepFrequencies } from '../calibration/sweep';
 
 const SR = 48000;
 const FFT = 4096;
@@ -50,6 +50,37 @@ describe('audio route guard', () => {
     expect(r.ok).toBe(true);
     expect(r.reason).toMatch(/hidden/i);
   });
+
+  it('does not claim the listed headset is the active output', () => {
+    const r = checkRoute([
+      { kind: 'audioinput', label: 'Default - Microphone' },
+      { kind: 'audiooutput', label: 'Headphones (AirPods Pro)' },
+    ]);
+    expect(r.ok).toBe(false);
+    expect(r.reason).toMatch(/connected/i);
+    expect(r.reason).not.toMatch(/is routing audio away/i);
+  });
+});
+
+describe('LBT sub-band hopping', () => {
+  const points = sweepFrequencies().map((freqHz) => ({
+    freqHz,
+    snrDb: freqHz <= 17500 || freqHz >= 19500 ? 25 : 5,
+  }));
+
+  it('skips a sub-band that overlaps an occupied frequency', () => {
+    const busy = selectBand(points, { sampleRate: 48000, occupiedHz: [18500] });
+    expect(busy.mode).toBe('lucky_chirp');
+    expect(busy.fHigh <= 18000 || busy.fLow >= 19000).toBe(true);
+    const quiet = selectBand(points, { sampleRate: 48000, occupiedHz: [] });
+    expect(quiet.mode).toBe('lucky_chirp');
+  });
+
+  it('falls back to white noise when a busy band blocks the only good window', () => {
+    const only = sweepFrequencies().map((freqHz) => ({ freqHz, snrDb: freqHz >= 17500 && freqHz <= 19500 ? 25 : 5 }));
+    const choice = selectBand(only, { sampleRate: 48000, occupiedHz: [17500, 18000, 18500, 19000, 19500] });
+    expect(choice.mode).toBe('white_noise');
+  });
 });
 
 describe('listen before talk', () => {
@@ -66,13 +97,16 @@ describe('listen before talk', () => {
     expect(report.occupied).toBe(false);
   });
 
-  it('takes the worst of several snapshots', () => {
+  it('takes the worst of several snapshots and reports the peak frequency', () => {
     const quiet = lbtFromSpectrum(spectrum(), SR);
     const loud = spectrum();
     setBand(loud, 18500, 19000, -30);
     const busy = lbtFromSpectrum(loud, SR);
     expect(mergeLbt([quiet, busy]).occupied).toBe(true);
     expect(mergeLbt([]).occupied).toBe(false);
+    expect(mergeLbt([]).peakHz).toBe(0);
+    expect(busy.peakHz).toBeGreaterThan(18300);
+    expect(busy.peakHz).toBeLessThan(19100);
   });
 });
 

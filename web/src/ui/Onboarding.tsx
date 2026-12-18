@@ -2,8 +2,23 @@ import type { BandChoice, SweepPoint } from '../calibration/sweep';
 import type { LbtReport } from '../calibration/measure';
 import type { RouteReport } from '../calibration/route';
 import type { AlertSettings } from '../cloud/settings';
+import { cloudConfigured } from '../cloud/config';
 import type { ProfileSettings } from '../types';
 import { PairingPanel } from './PairingPanel';
+import { useState } from 'react';
+
+/** True on an iPhone/iPad browser that is not running as an installed app. */
+function isIosBrowserNotInstalled(): boolean {
+  if (typeof navigator === 'undefined' || typeof window === 'undefined' || typeof document === 'undefined') {
+    return false;
+  }
+  const ua = navigator.userAgent || '';
+  const ios = /iPad|iPhone|iPod/.test(ua) || (ua.includes('Macintosh') && 'ontouchend' in document);
+  const standalone =
+    window.matchMedia?.('(display-mode: standalone)').matches ||
+    (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  return ios && !standalone;
+}
 
 export interface SetupProgress {
   index: number;
@@ -78,16 +93,51 @@ export function Onboarding({
   const worst = sweep.length > 0 ? Math.min(...sweep.map((p) => p.snrDb)) : 0;
   const best = sweep.length > 0 ? Math.max(...sweep.map((p) => p.snrDb)) : 0;
   const snrRatio = Math.max(0, Math.min(1, (worst + 6) / 30));
+  const hearsUploads = Boolean(import.meta.env.VITE_HEAR_ENDPOINT);
+  const cloudOn = cloudConfigured();
+  const [showIosHint, setShowIosHint] = useState(() => {
+    if (!isIosBrowserNotInstalled()) return false;
+    try {
+      return !localStorage.getItem('bb-ios-hint-seen');
+    } catch {
+      return true;
+    }
+  });
+  const closeIosHint = () => {
+    try {
+      localStorage.setItem('bb-ios-hint-seen', '1');
+    } catch {
+      // Storage may be blocked; the hint still closes for this session.
+    }
+    setShowIosHint(false);
+  };
 
   return (
     <div className="onboarding">
       <header>
         <h1>BreathBud</h1>
         <p>
-          A contactless breathing sentinel that runs the sonar maths on this device. No cloud, no account and no
-          recording: the microphone stream exists only inside the audio engine.
+          A contactless breathing sentinel that runs the sonar maths on this device. The microphone stream stays
+          inside the audio engine and no audio is stored.
+          {hearsUploads
+            ? ' With the HeAR endpoint configured, 2 s anomaly clips go to that endpoint; no other audio leaves the phone.'
+            : ' No audio is uploaded.'}
+          {cloudOn
+            ? ' Scalar readings and alerts are shared with the cloud relay for caregiver pairing.'
+            : ' No cloud and no account are needed.'}
         </p>
       </header>
+
+      {showIosHint && (
+        <section className="card">
+          <h2>Using BreathBud on iPhone</h2>
+          <p className="hint">
+            Add BreathBud to your Home Screen (Share, then Add to Home Screen) so the browser does not suspend it.
+            The iPhone side switch mutes the speaker in silent mode: turn Silent Mode off during the night.
+          </p>
+          <button onClick={closeIosHint}>Close</button>
+        </section>
+      )}
 
       <section className="card">
         <h2>Who is in the bed</h2>
@@ -168,11 +218,19 @@ export function Onboarding({
         )}
         {lbt && (
           <div className="step-label">
-            Listen-before-talk: {lbt.occupied ? 'band busy, hopping' : 'quiet band'} ({lbt.marginDb.toFixed(1)} dB
-            margin)
+            Listen-before-talk: {lbt.occupied ? `band busy near ${(lbt.peakHz / 1000).toFixed(1)} kHz` : 'quiet band'} (
+            {lbt.marginDb.toFixed(1)} dB margin)
           </div>
         )}
-        {choice && <div className="step-label">Selected: {choice.reason}</div>}
+        {choice && (
+          <div className="step-label">
+            Selected:{' '}
+            {choice.mode === 'white_noise'
+              ? '6-16 kHz white noise'
+              : `${(choice.fLow / 1000).toFixed(1)}-${(choice.fHigh / 1000).toFixed(1)} kHz chirp`}{' '}
+            — {choice.reason}
+          </div>
+        )}
         {route && <div className="step-label">Route: {route.label}</div>}
 
         {error && <div className="error">{error}</div>}

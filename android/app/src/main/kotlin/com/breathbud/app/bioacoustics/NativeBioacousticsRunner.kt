@@ -116,8 +116,8 @@ class NativeBioacousticsRunner(
         cpapMode = enabled
     }
 
-    fun setHearConfig(endpoint: String, consented: Boolean) {
-        hearConfig = if (endpoint.isBlank()) null else HearClient.HearConfig(endpoint, consented)
+    fun setHearConfig(endpoint: String, consented: Boolean, token: String = "") {
+        hearConfig = if (endpoint.isBlank()) null else HearClient.HearConfig(endpoint, consented, token)
     }
 
     /** Pulls whatever the Oboe ring has and advances the analysis hop. */

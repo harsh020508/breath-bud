@@ -1,6 +1,6 @@
 [package]
 name = "breathbud-ffi"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 description = "Stage 6 zero-allocation C ABI around breathbud-core for Android Oboe/JNI"
 license = "MIT OR Apache-2.0"

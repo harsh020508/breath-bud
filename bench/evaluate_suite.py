@@ -3,7 +3,7 @@
 BreathBud Stage 7 Quantitative Validation Suite.
 
 Two modes:
-  --automated       Executes the real Rust 6-gate DSP + 8-hour (1,350,000-frame)
+  --automated       Executes the real Rust 9-gate DSP + 8-hour (1,350,000-frame)
                     soak battery (`eval_gates`) and the static zero-disk-audio
                     privacy audit, writing:
                       bench/reports/automated_scorecard.json
@@ -170,9 +170,12 @@ def run_automated() -> int:
     g4 = scorecard["gate_4_confusion_matrix"]
     g5 = scorecard["gate_5_dual_band_fusion"]
     g6 = scorecard["gate_6_overnight_soak"]
+    g7 = scorecard.get("gate_7_echo_lag")
+    g8 = scorecard.get("gate_8_infant_rate")
+    g9 = scorecard.get("gate_9_cough_edges")
 
     md_lines = [
-        "# BreathBud Automated 6-Gate Validation Scorecard",
+        "# BreathBud Automated 9-Gate Validation Scorecard",
         "",
         f"- **Generated (UTC):** {timestamp}",
         f"- **Host:** {platform.platform()}",
@@ -188,6 +191,9 @@ def run_automated() -> int:
         f"| Gate 4: Confusion Matrix | {'PASS' if g4['pass'] else 'FAIL'} | Holds={g4['breath_holds']}; Exits={g4['walk_aways']}; Mutes={g4['mutes']}; Occlusions={g4['occlusions']} |",
         f"| Gate 5: Dual-Band Fusion & Privacy | {'PASS' if g5['pass'] else 'FAIL'} | Agonal={g5['agonal_bypass']}; SpeechGate={g5['speech_gate_suppressed']}; OSA={g5['osa_fusion']}; Asthma={g5['asthma_fusion']}; Privacy={privacy['pass']} ({privacy['files_scanned']} files) |",
         f"| Gate 6: 8h Overnight Soak | {'PASS' if g6['pass'] else 'FAIL'} | {g6['frames']:,} frames in {g6['wall_seconds']}s; allocs={g6['heap_allocs']}; non_finite={g6['non_finite']}; FAPN={g6['false_alarms_per_night']}; mean={g6['mean_frame_ms']} ms |",
+        f"| Gate 7: Echo Lag Sweep | {'PASS' if g7 and g7['pass'] else 'FAIL'} | lags={g7['lags_checked'] if g7 else 'n/a'}; worst BPM err={g7['worst_bpm_err'] if g7 else 'n/a'}; min lock={g7['min_locked_cm'] if g7 else 'n/a'} cm; white-noise ok={g7['white_noise_ok'] if g7 else 'n/a'} |",
+        f"| Gate 8: Infant Rate Floor | {'PASS' if g8 and g8['pass'] else 'FAIL'} | true={g8['true_bpm'] if g8 else 'n/a'} BPM; measured={g8['measured_bpm'] if g8 else 'n/a'} BPM; cough={g8['cough_count'] if g8 else 'n/a'}; false esc={g8['false_escalations'] if g8 else 'n/a'} |",
+        f"| Gate 9: Acoustic Cough Edges | {'PASS' if g9 and g9['pass'] else 'FAIL'} | baseline={g9['baseline'] if g9 else 'n/a'}; counted={g9['edge_coughs_counted'] if g9 else 'n/a'}/{g9['expected'] if g9 else 'n/a'} |",
         "",
     ]
     md_path = REPORTS_DIR / "automated_scorecard.md"
@@ -250,7 +256,7 @@ def run_live_checklist() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="BreathBud Stage 7 Validation Suite")
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--automated", action="store_true", help="Run automated 6-gate DSP & soak suite")
+    group.add_argument("--automated", action="store_true", help="Run automated 9-gate DSP & soak suite")
     group.add_argument("--live-checklist", action="store_true", help="Interactive physical hardware checklist")
     args = parser.parse_args()
 

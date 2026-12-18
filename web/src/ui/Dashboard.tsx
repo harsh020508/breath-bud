@@ -288,7 +288,7 @@ export function Dashboard({ frame, sampleRate, log, choice, passive, bioStatus, 
         <div className="metric">
           <div className="k">Frame time</div>
           <div className="v">
-            {(frame?.frameMs ?? 0) > 0 ? (frame as WorkletFrame).frameMs.toFixed(2) : 'n/a'}
+            {(frame?.frameMs ?? 0) > 0 ? (frame as WorkletFrame).frameMs.toFixed(2) : '—'}
             {(frame?.frameMs ?? 0) > 0 && <small>ms</small>}
           </div>
         </div>

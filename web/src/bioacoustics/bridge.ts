@@ -10,6 +10,8 @@ export interface BioacousticsOptions {
   sampleRate: number;
   cpap: boolean;
   hearEndpoint?: string;
+  /** Optional X-Hear-Token when the HeAR service has HEAR_SHARED_SECRET set. */
+  hearToken?: string;
   onScores(scores: BioacousticScores): void;
   onStatus?(status: { yamnet: YamnetState; hear: HearState; message: string }): void;
 }
@@ -47,6 +49,7 @@ export class BioacousticsSession {
         sampleRate: opts.sampleRate,
         cpap: opts.cpap,
         hearEndpoint: opts.hearEndpoint ?? '',
+        hearToken: opts.hearToken ?? '',
       },
       [channel.port1],
     );

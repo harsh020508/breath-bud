@@ -354,6 +354,8 @@ pub struct BinLock {
     filtered: Vec<f64>,
     scratch: Vec<f64>,
     pub bin: usize,
+    /// Magnitude of the aligned direct-path anchor (bin 0) of the last frame.
+    anchor_mag: f32,
     pub range_m: f32,
     pub locked: bool,
     pub score: f32,
@@ -393,6 +395,7 @@ impl BinLock {
             filtered: vec![0.0f64; hist_len],
             scratch: vec![0.0f64; hist_len],
             bin: 0,
+            anchor_mag: 0.0,
             range_m: 0.0,
             locked: false,
             score: 0.0,
@@ -413,6 +416,7 @@ impl BinLock {
         for j in 0..self.n_bins {
             self.hist[self.head * self.n_bins + j] = aligned_mag[self.bin0 + j];
         }
+        self.anchor_mag = aligned_mag.first().copied().unwrap_or(0.0);
         self.head = (self.head + 1) % self.hist_len;
         self.filled = (self.filled + 1).min(self.hist_len);
     }
@@ -621,7 +625,28 @@ impl BinLock {
                 }
                 j += 1;
             }
-            if best_e > 0.0 {
+            // Do not lock on noise: the best bin must stand well above the mean
+            // echo energy of the whole tracking span.
+            let mut mean_e = 0.0f64;
+            let mut cnt = 0usize;
+            let mut jj = 0usize;
+            while jj < n {
+                let d = self.bin_to_m(jj);
+                if d >= self.d_min && d <= self.d_max {
+                    mean_e += self.energy(jj);
+                    cnt += 1;
+                }
+                jj += 1;
+            }
+            let mean_e = mean_e / cnt.max(1) as f64;
+            // Lock only when the echo is well above the span average AND above a
+            // fraction of the direct-path anchor: direct-path sidelobes and noise
+            // alone are never allowed to acquire the range lock.
+            if best_e > 0.0
+                && best_e > 3.0 * mean_e
+                && self.anchor_mag > 0.02
+                && best_e > 0.05 * self.anchor_mag as f64
+            {
                 self.locked = true;
                 self.bin = best_bin;
                 self.score = refined_per as f32;

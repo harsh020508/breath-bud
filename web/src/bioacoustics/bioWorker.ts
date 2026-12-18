@@ -60,7 +60,7 @@ class BioWorker {
     if (port) this.audioPort = port;
     this.cpap = msg.cpap;
     this.resampler = new StreamResampler(msg.sampleRate || 48_000);
-    this.hear = new HearClient(msg.hearEndpoint);
+    this.hear = new HearClient(msg.hearEndpoint, { token: msg.hearToken });
     this.hearState = this.hear.enabled ? 'idle' : 'off';
     this.ready = true;
     this.o2.reset();

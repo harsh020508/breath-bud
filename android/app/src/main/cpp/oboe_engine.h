@@ -135,7 +135,17 @@ private:
     bool openOutput();
     void closeStreams();
     void processFrame();
+    void prepareResampler(int32_t inputRate);
+    void resetResamplerState();
     void resamplePassive(const float* input, int32_t numFrames);
+
+    // Polyphase windowed-sinc FIR (63 taps, 32 phases, 7 kHz cutoff) used to
+    // band-limit and decimate 48/44.1 kHz passives to 16 kHz for YAMNet/HeAR.
+    // The one-pole IIR let 18-22 kHz energy alias straight into 2-4 kHz.
+    static constexpr int32_t kFirTaps = 63;
+    static constexpr int32_t kFirPhases = 32;
+    alignas(64) float firTaps_[kFirPhases][kFirTaps]{};
+    alignas(64) float firHist_[64]{};
     void adaptBandForRate(int32_t rate, int32_t mode, float& fLow, float& fHigh) const;
     static oboe::InputPreset presetFor(int32_t index);
 
@@ -179,8 +189,9 @@ private:
     alignas(64) float waveformScratch_[kWaveformLen]{};
 
     // Passive 48/44.1 kHz -> 16 kHz decimator state.
-    float lowpassState_ = 0.0f;
-    double resamplePhase_ = 0.0;
+    int32_t firHead_ = 0;
+    int64_t firSamples_ = 0;
+    double firNextOut_ = 0.0;
     std::atomic<int32_t> sampleRate_{48000};
 
     std::atomic<bool> running_{false};

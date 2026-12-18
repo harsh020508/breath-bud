@@ -184,30 +184,65 @@ impl RangeEngine {
     }
 
     /// Direct-path anchor: the dominant speaker-to-microphone peak inside the first
-    /// 20 cm (PRD 5.3 step 3). A later, stronger echo (a wall) never wins.
+    /// 20 cm (PRD 5.3 step 3). A noise-only CIR does not lock. When the OS/HAL
+    /// latency moves the direct path outside 20 cm, the global CIR peak is used
+    /// (it is the only echo that is not weak or diffuse). Returns -1 when no
+    /// convincing peak exists.
     pub fn acquire_k0(&self) -> i32 {
         let n = self.n;
         let half = n / 2;
-        let limit = (crate::range_engine::m_to_bins(0.20, self.fs).round() as usize).clamp(4, half);
-        let mut best_k = 0usize;
-        let mut best = 0.0f32;
+        let limit = (crate::range_engine::m_to_bins(0.20, self.fs).round() as usize)
+            .clamp(4, half)
+            .min(64);
+        let mut win_best = 0.0f32;
+        let mut win_k = 0usize;
         for k in 0..limit {
-            if self.mag[k] > best {
-                best = self.mag[k];
-                best_k = k;
+            let v = self.mag[k];
+            if v > win_best {
+                win_best = v;
+                win_k = k;
             }
         }
-        if best > 0.0 {
-            return best_k as i32;
-        }
-        // no direct path in the near window: fall back to the global peak
-        for k in 0..half {
-            if self.mag[k] > best {
-                best = self.mag[k];
-                best_k = k;
+        // Global peak over the full circular CIR.
+        let mut gbest = 0.0f32;
+        let mut gk = 0usize;
+        for k in 0..n {
+            let v = self.mag[k];
+            if v > gbest {
+                gbest = v;
+                gk = k;
             }
         }
-        best_k as i32
+        // Robust noise reference: median of ~128 evenly spaced CIR bins. On pure
+        // noise the peak/median ratio is ~3; a real echo is far above 6.
+        let stride = (n / 128).max(1);
+        let mut vals = [0.0f32; 128];
+        let mut cnt = 0usize;
+        let mut k = 0usize;
+        while k < n && cnt < vals.len() {
+            vals[cnt] = self.mag[k];
+            cnt += 1;
+            k += stride;
+        }
+        for i in 1..cnt {
+            let key = vals[i];
+            let mut j = i;
+            while j > 0 && vals[j - 1] > key {
+                vals[j] = vals[j - 1];
+                j -= 1;
+            }
+            vals[j] = key;
+        }
+        let median = if cnt > 0 { vals[cnt / 2] } else { 0.0 };
+        let floor = (6.0 * median).max(1e-9);
+
+        if win_best > floor && win_best >= 0.5 * gbest {
+            return win_k as i32;
+        }
+        if gbest > floor {
+            return gk as i32;
+        }
+        -1
     }
 
     /// Sub-bin peak position around `k` from a parabola through log magnitudes.

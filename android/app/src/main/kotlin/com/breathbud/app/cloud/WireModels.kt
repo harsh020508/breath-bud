@@ -303,6 +303,7 @@ data class OvernightSummary(
     val wheezeCount: Int,
     val bedExits: Int,
     val avgSqi: Float,
+    val ageProfile: com.breathbud.app.model.AgeProfile = com.breathbud.app.model.AgeProfile.ADULT,
 )
 
 /** Wire validators matching `supabase/migrations/001_init.sql` & Worker constraints. */

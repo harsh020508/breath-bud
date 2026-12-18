@@ -7,6 +7,10 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
  * Pure escalation logic: no Android imports, so the ladder, the ntfy header
@@ -174,6 +178,46 @@ enum class CascadeAction {
     CONTACT_SECONDARY,
     SEND_SMS,
 }
+
+/**
+ * Guards the async Tier 3 delivery against the acknowledge race: if the bedside
+ * tap, spoken reply or remote ack lands while `deliver()` is suspended on the
+ * network, `cancel()` invalidates the captured token so `planner.arm()` is
+ * never called and the 30 s cascade cannot restart after an ack.
+ */
+class EscalationGate {
+    @Volatile private var epoch: Long = 0L
+
+    fun token(): Long = epoch
+
+    fun cancel() {
+        epoch += 1
+    }
+
+    fun isCurrent(token: Long): Boolean = token == epoch
+}
+
+/** Telegram Bot API `sendPhoto` multipart request (PNG plus caption). */
+fun telegramPhotoRequest(
+    botToken: String,
+    chatId: String,
+    caption: String,
+    png: ByteArray,
+): Request = Request.Builder()
+    .url("https://api.telegram.org/bot$botToken/sendPhoto")
+    .post(
+        MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("chat_id", chatId)
+            .addFormDataPart("caption", caption.take(1000))
+            .addFormDataPart(
+                "photo",
+                "breathbud-waveform.png",
+                png.toRequestBody("image/png".toMediaType()),
+            )
+            .build(),
+    )
+    .build()
 
 /**
  * PRD 9.2: contact Caregiver 1, then Caregiver 2 after 30 s (10 s in demo).

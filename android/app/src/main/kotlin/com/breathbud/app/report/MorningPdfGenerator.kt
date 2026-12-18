@@ -9,6 +9,7 @@ import android.graphics.pdf.PdfDocument
 import androidx.core.content.FileProvider
 import com.breathbud.app.BuildConfig
 import com.breathbud.app.cloud.OvernightSummary
+import com.breathbud.app.model.AgeProfile
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -36,6 +37,7 @@ object MorningPdfGenerator {
         summary: OvernightSummary,
         shareToken: String,
         pairCode: String,
+        hearUploads: Boolean = false,
     ): File {
         val dir = File(context.cacheDir, "reports").apply { mkdirs() }
         val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US)
@@ -104,7 +106,7 @@ object MorningPdfGenerator {
         y += 30f
         canvas.drawText("Assessment", 48f, y, heading)
         y += 22f
-        for (line in assessment(summary)) {
+        for (line in assessment(summary.ageProfile, summary)) {
             canvas.drawText(line, 48f, y, body)
             y += 18f
         }
@@ -129,7 +131,11 @@ object MorningPdfGenerator {
         )
         y += 14f
         canvas.drawText(
-            "Privacy: 0 bytes of audio were recorded, stored or attached. This report contains scalars only.",
+            if (hearUploads) {
+                "Privacy: no audio stored. With consent, 2 s clips went to the configured HeAR endpoint."
+            } else {
+                "Privacy: 0 bytes of audio were recorded, stored or attached. This report contains scalars only."
+            },
             48f,
             y,
             note,
@@ -163,8 +169,9 @@ object MorningPdfGenerator {
         summary: OvernightSummary,
         shareToken: String,
         pairCode: String,
+        hearUploads: Boolean = false,
     ): File {
-        val file = generate(context, summary, shareToken, pairCode)
+        val file = generate(context, summary, shareToken, pairCode, hearUploads)
         context.startActivity(shareIntent(context, file))
         return file
     }
@@ -188,16 +195,24 @@ object MorningPdfGenerator {
         return "$start -> $end"
     }
 
-    private fun assessment(summary: OvernightSummary): List<String> {
+    private fun profileRange(profile: AgeProfile): Triple<Float, Float, String> = when (profile) {
+        AgeProfile.ADULT -> Triple(8f, 24f, "adult")
+        AgeProfile.CHILD -> Triple(12f, 38f, "child")
+        AgeProfile.INFANT -> Triple(25f, 65f, "infant")
+    }
+
+    internal fun assessment(profile: AgeProfile, summary: OvernightSummary): List<String> {
         val lines = mutableListOf<String>()
-        if (summary.bpmAvg <= 0f) {
+        val bpmAvg = summary.bpmAvg
+        if (bpmAvg <= 0f) {
             lines += "No reliable breathing rate was measured. Check microphone placement and recalibrate."
             return lines
         }
+        val (low, high, label) = profileRange(profile)
         lines += when {
-            summary.bpmAvg < 8f -> "Average rate is below the adult range; review the night with a clinician."
-            summary.bpmAvg > 24f -> "Average rate is above the resting range; confirm the room and sensor setup."
-            else -> "Average resting rate is within the adult range."
+            bpmAvg < low -> "Average rate is below the $label range; review the night with a clinician."
+            bpmAvg > high -> "Average rate is above the $label range; confirm the room and sensor setup."
+            else -> "Average resting rate is within the $label range."
         }
         if (summary.apneaCount > 0 || summary.osaCount > 0) {
             lines += "Repeated pauses were logged. BreathBud is not a sleep study; discuss with a clinician."

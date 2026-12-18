@@ -101,6 +101,21 @@ describe('relay router', () => {
     expect(third.status).toBe(429);
   });
 
+  it('caps total hourly alerts across rotating pair codes', async () => {
+    vi.stubGlobal('fetch', fetchMock);
+    let last = 0;
+    for (let i = 0; i < 121; i++) {
+      const code = 'AbCdEfGhIjKlMnOpQrSt' + i.toString(36).padStart(2, '0').toUpperCase();
+      const res = await worker.fetch(
+        post('/api/escalate', escalateBody({ pair_code: code })),
+        ENV,
+      );
+      last = res.status;
+      if (i < 120) expect(res.status).toBe(200);
+    }
+    expect(last).toBe(429);
+  });
+
   it('returns 503 on push test without VAPID keys', async () => {
     const res = await worker.fetch(
       post('/api/push/test', {

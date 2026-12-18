@@ -1,6 +1,6 @@
 [package]
 name = "breathbud-wasm"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 description = "Stage 3 zero-glue C ABI wrapper around breathbud-core for AudioWorklet"
 license = "MIT OR Apache-2.0"

@@ -51,8 +51,11 @@ class CaregiverUplink(
 
     private var options: Options? = null
     private var socket: WebSocket? = null
-    private var joined = false
+    @Volatile private var joined = false
     private var ref = 0
+    private var socketGeneration = 0
+    private var socketAttempts = 0
+    private var reconnectJob: Job? = null
     private var lastHeartbeatMs = 0L
     private var lastTelemetry: WireTelemetry? = null
     private var status: String = "CALIBRATING"
@@ -67,6 +70,9 @@ class CaregiverUplink(
     fun start(options: Options) {
         this.options = options
         stopped = false
+        reconnectJob?.cancel()
+        reconnectJob = null
+        socketAttempts = 0
         sessionUpserted = false
         status = "CALIBRATING"
         lastHeartbeatMs = 0L
@@ -331,42 +337,92 @@ class CaregiverUplink(
     // ------------------------------------------------------------- realtime
 
     private fun connectSocket(pairCode: String) {
-        if (!CloudConfig.cloudConfigured) return
+        if (!CloudConfig.cloudConfigured || stopped) return
         onStatus("Connecting caregiver channel.")
+        val generation = ++socketGeneration
+        var joinRef: String? = null
         val request = Request.Builder().url(CloudConfig.realtimeUrl()).build()
         socket = http.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send(BroadcastEnvelope.join(pairCode, nextRef()))
+                if (generation != socketGeneration) return
+                val r = nextRef()
+                joinRef = r
+                webSocket.send(BroadcastEnvelope.join(pairCode, r))
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (!joined && text.contains("\"status\":\"ok\"")) {
-                    joined = true
-                    onStatus("Live caregiver channel connected.")
+                if (generation != socketGeneration) return
+                val expected = joinRef
+                if (!joined && expected != null) {
+                    if (isJoinOk(text, expected)) {
+                        joined = true
+                        socketAttempts = 0
+                        onStatus("Live caregiver channel connected.")
+                        return
+                    }
+                    if (isJoinError(text, expected)) {
+                        joined = false
+                        scheduleSocketReconnect(pairCode)
+                        return
+                    }
                 }
-                if (text == "{}") joined = false
+                if (text == "{}") {
+                    // Server-side phx_close: drop the dead channel and rejoin.
+                    joined = false
+                    scheduleSocketReconnect(pairCode)
+                }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (generation != socketGeneration) return
                 joined = false
-                onStatus("Caregiver channel closed.")
+                if (!stopped) {
+                    onStatus("Caregiver channel closed. Reconnecting.")
+                    scheduleSocketReconnect(pairCode)
+                }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (generation != socketGeneration) return
                 joined = false
-                onStatus("Caregiver channel offline. Local alarms still work.")
+                if (!stopped) {
+                    onStatus("Caregiver channel offline. Local alarms still work.")
+                    scheduleSocketReconnect(pairCode)
+                }
             }
         })
         heartbeatJob?.cancel()
         heartbeatJob = scope.launch {
-            while (isActive && !stopped) {
+            while (isActive && !stopped && generation == socketGeneration) {
                 delay(SOCKET_HEARTBEAT_MS)
                 socket?.send(BroadcastEnvelope.heartbeat(nextRef()))
             }
         }
     }
 
+    /** Reconnect with capped 1-30 s backoff until stopped or joined again. */
+    private fun scheduleSocketReconnect(pairCode: String) {
+        if (stopped || !CloudConfig.cloudConfigured) return
+        if (reconnectJob?.isActive == true) return
+        val shift = minOf(socketAttempts, 5)
+        socketAttempts += 1
+        val delayMs = minOf(30_000L, 1_000L shl shift)
+        onStatus("Caregiver channel reconnecting in ${delayMs / 1000}s.")
+        reconnectJob = scope.launch {
+            delay(delayMs)
+            reconnectJob = null
+            if (stopped || joined) return@launch
+            val opts = options ?: return@launch
+            runCatching { socket?.close(1000, "reconnect") }
+            socket = null
+            connectSocket(opts.pairCode)
+        }
+    }
+
     private fun closeSocket() {
+        reconnectJob?.cancel()
+        reconnectJob = null
+        socketGeneration += 1
         heartbeatJob?.cancel()
         heartbeatJob = null
         runCatching { socket?.close(1000, "monitor stopped") }
@@ -416,5 +472,21 @@ class CaregiverUplink(
         }
 
         fun parseAlertAckedAt(body: String): String? = parseAck(body)?.ackedAt
+
+        private fun joinReplyStatus(text: String, joinRef: String): String? {
+            return runCatching {
+                val obj = BreathJson.parse.parseToJsonElement(text) as? JsonObject ?: return null
+                val ref = (obj["ref"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                if (ref != joinRef) return null
+                val payload = obj["payload"] as? JsonObject ?: return null
+                (payload["status"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+            }.getOrNull()
+        }
+
+        /** True only for the phx_reply that matches the join ref with status ok. */
+        fun isJoinOk(text: String, joinRef: String): Boolean = joinReplyStatus(text, joinRef) == "ok"
+
+        /** True only for the phx_reply that matches the join ref with status error. */
+        fun isJoinError(text: String, joinRef: String): Boolean = joinReplyStatus(text, joinRef) == "error"
     }
 }

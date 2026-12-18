@@ -14,7 +14,7 @@ namespace breathbud {
 namespace {
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kSilenceRmsThreshold = 1e-6f;  // documented as RMS < 1e-6
-constexpr float kPassiveLowpassHz = 6500.0f;
+constexpr float kPassiveCutoffHz = 7000.0f;
 }  // namespace
 
 OboeEngine::~OboeEngine() { stop(); }
@@ -106,6 +106,7 @@ bool OboeEngine::start(int32_t mode,
     }
 
     const int32_t actualRate = sampleRate_.load(std::memory_order_relaxed);
+    prepareResampler(actualRate);
     float effLow = fLowHz_;
     float effHigh = fHighHz_;
     adaptBandForRate(actualRate, mode_, effLow, effHigh);
@@ -234,8 +235,7 @@ void OboeEngine::stop() {
     frameFill_ = 0;
     txRing_.clear();
     passiveRing_.clear();
-    lowpassState_ = 0.0f;
-    resamplePhase_ = 0.0;
+    resetResamplerState();
     silentFrames_.store(0, std::memory_order_relaxed);
     lastRxRms_.store(0.0f, std::memory_order_relaxed);
     pendingEvents_.store(0, std::memory_order_relaxed);
@@ -369,6 +369,7 @@ int32_t OboeEngine::reopenInput(int32_t preset_index) {
             float effLow = fLowHz_;
             float effHigh = fHighHz_;
             adaptBandForRate(newRate, mode_, effLow, effHigh);
+            prepareResampler(newRate);
             BbHandle* rebuilt = bb_ffi_create(static_cast<uint32_t>(newRate),
                                               static_cast<uint32_t>(mode_),
                                               static_cast<uint32_t>(age_),
@@ -425,8 +426,7 @@ int32_t OboeEngine::reopenInput(int32_t preset_index) {
                 closeStreams();
                 return kPresetFailed;
             }
-            lowpassState_ = 0.0f;
-            resamplePhase_ = 0.0;
+            resetResamplerState();
         }
 
         if (inputStream_->requestStart() == oboe::Result::OK) return index;
@@ -518,19 +518,61 @@ uint32_t OboeEngine::readPassive(float* dst, uint32_t count) {
     return static_cast<uint32_t>(passiveRing_.pop(dst, static_cast<size_t>(count)));
 }
 
+void OboeEngine::resetResamplerState() {
+    std::memset(firHist_, 0, sizeof(firHist_));
+    firHead_ = 0;
+    firSamples_ = 0;
+    firNextOut_ = 0.0;
+}
+
+// Control thread only (start / reopenInput), before the audio thread reads it.
+void OboeEngine::prepareResampler(int32_t inputRate) {
+    const int32_t rate = inputRate > 0 ? inputRate : 48000;
+    const float fc = kPassiveCutoffHz / static_cast<float>(rate);
+    for (int32_t p = 0; p < kFirPhases; ++p) {
+        const float frac = static_cast<float>(p) / static_cast<float>(kFirPhases);
+        float sum = 0.0f;
+        for (int32_t j = 0; j < kFirTaps; ++j) {
+            const float x = static_cast<float>(j - kFirTaps / 2) - frac;
+            const float arg = 2.0f * fc * x;
+            const float sinc = std::fabs(arg) < 1e-6f ? 1.0f
+                                : std::sin(kPi * arg) / (kPi * arg);
+            const float window = 0.5f - 0.5f * std::cos(
+                2.0f * kPi * static_cast<float>(j) / static_cast<float>(kFirTaps - 1));
+            const float h = 2.0f * fc * sinc * window;
+            firTaps_[p][j] = h;
+            sum += h;
+        }
+        if (std::fabs(sum) > 1e-9f) {
+            for (int32_t j = 0; j < kFirTaps; ++j) firTaps_[p][j] /= sum;
+        }
+    }
+    resetResamplerState();
+}
+
 void OboeEngine::resamplePassive(const float* input, int32_t numFrames) {
-    const float rate = static_cast<float>(sampleRate_.load(std::memory_order_relaxed));
-    if (rate <= 0.0f) return;
-    const float alpha = 1.0f - std::exp(-2.0f * kPi * kPassiveLowpassHz / rate);
+    const int32_t rate = sampleRate_.load(std::memory_order_relaxed);
+    if (rate <= 0 || input == nullptr) return;
     const double step = static_cast<double>(kPassiveRate) / static_cast<double>(rate);
     for (int32_t i = 0; i < numFrames; ++i) {
-        lowpassState_ += alpha * (input[i] - lowpassState_);
-        resamplePhase_ += step;
-        while (resamplePhase_ >= 1.0) {
-            resamplePhase_ -= 1.0;
-            if (!passiveRing_.push(lowpassState_)) {
+        firHist_[firHead_ & 63] = input[i];
+        firHead_ = (firHead_ + 1) & 63;
+        firSamples_ += 1;
+        while (firNextOut_ < static_cast<double>(firSamples_)) {
+            const double m = std::floor(firNextOut_);
+            const double frac = firNextOut_ - m;
+            int32_t phase = static_cast<int32_t>(frac * kFirPhases + 0.5);
+            phase &= (kFirPhases - 1);
+            const float* taps = firTaps_[phase];
+            const int32_t latest = static_cast<int32_t>(static_cast<int64_t>(m) & 63);
+            float acc = 0.0f;
+            for (int32_t j = 0; j < kFirTaps; ++j) {
+                acc += taps[j] * firHist_[(latest - j) & 63];
+            }
+            if (!passiveRing_.push(acc)) {
                 passiveDropped_.fetch_add(1, std::memory_order_relaxed);
             }
+            firNextOut_ += step;
         }
     }
 }

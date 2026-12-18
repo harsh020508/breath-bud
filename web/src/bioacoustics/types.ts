@@ -56,6 +56,6 @@ export type BioWorkerOut =
 
 /** Main thread -> worker messages. */
 export type BioWorkerIn =
-  | { type: 'init'; sampleRate: number; cpap: boolean; hearEndpoint: string }
+  | { type: 'init'; sampleRate: number; cpap: boolean; hearEndpoint: string; hearToken?: string }
   | { type: 'state'; state: string }
   | { type: 'stop' };

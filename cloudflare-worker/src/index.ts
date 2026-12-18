@@ -13,6 +13,13 @@ import { PayloadError, parseEscalatePayload, parseSubscription, readJsonBody } f
 import { sendWebPush, vapidFromEnv, type VapidConfig } from './vapid';
 
 const MAX_PUSH_TESTS_PER_HOUR = 6;
+// Global per-isolate ceiling across all pair codes. A caller who rotates the
+// pair_code could otherwise reset the per-code bucket and spam channels; 120
+// alerts/hour is far above any real night but caps total outbound fan-out.
+// Trust model: pair_code is the bearer capability. Client-supplied channels
+// (ntfy/Telegram) are accepted and only used for that request; no state is
+// stored. This is best-effort protection without a durable counter binding.
+const MAX_ALERTS_GLOBAL_PER_HOUR = 120;
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -100,6 +107,9 @@ async function handleEscalate(request: Request, env: Env, cors: Record<string, s
   const limit = clampInt(env.MAX_ALERTS_PER_HOUR, 10, 1, 60);
   if (!allow(`escalate:${payload.pair_code}`, limit)) {
     return json({ ok: false, error: 'alert burst limit reached for this pair code' }, 429, cors);
+  }
+  if (!allow('escalate:*global*', MAX_ALERTS_GLOBAL_PER_HOUR)) {
+    return json({ ok: false, error: 'relay hourly alert ceiling reached' }, 429, cors);
   }
 
   const vapid = await safeVapid(env);

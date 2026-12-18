@@ -2,6 +2,7 @@ package com.breathbud.app.state
 
 import android.content.Context
 import com.breathbud.app.audio.AudioFocusController
+import com.breathbud.app.audio.AudioRoutePolicy
 import com.breathbud.app.audio.BandCandidate
 import com.breathbud.app.audio.BandMeasurement
 import com.breathbud.app.audio.CalibrationController
@@ -56,9 +57,34 @@ class MonitorRuntime(
     private var config: MonitorConfig = initialConfig
     private val imu = ImuVibrationGuard(context)
     private val bio = NativeBioacousticsRunner(context, scope) { result -> onPassive(result) }
-    private val focus = AudioFocusController(context, onPause = { suspendAudio("phone call") }, onResume = {
-        if (!userPaused) resumeAudio()
-    })
+    private val focus = AudioFocusController(
+        context = context,
+        onPause = { onFocusLost() },
+        onResume = { if (!userPaused) resumeAudio() },
+    )
+
+    private var refocusJob: Job? = null
+
+    private fun onFocusLost() {
+        suspendAudio("phone call")
+        MonitorStore.log("Audio focus lost. Siren and alerts stay armed.")
+        if (refocusJob?.isActive == true) return
+        refocusJob = scope.launch {
+            var logged = false
+            while (isActive && running && !userPaused && !focus.held) {
+                delay(2_000)
+                if (!running || userPaused || focus.held) return@launch
+                if (focus.request()) {
+                    resumeAudio()
+                    return@launch
+                }
+                if (!logged) {
+                    MonitorStore.log("Audio focus is still held by another app.")
+                    logged = true
+                }
+            }
+        }
+    }
     private val uplink = CaregiverUplink(
         scope = netScope,
         onStatus = { message ->
@@ -109,6 +135,7 @@ class MonitorRuntime(
     private var routeFault = false
     private var startedAtMs = 0L
     private var lastTelemetry: TelemetrySnapshot? = null
+    private val staleGuard = StaleFrameGuard(STALE_TELEMETRY_MS)
     private var lastWireAtMs = 0L
     private var pollCount = 0L
     private var lastCough = false
@@ -129,6 +156,7 @@ class MonitorRuntime(
         lastTier = 0
         lastFault = FaultCode.NONE
         lastTelemetry = null
+        staleGuard.reset()
         lastCough = false
         lastWheezeHigh = false
         lastOsa = false
@@ -365,6 +393,17 @@ class MonitorRuntime(
     }
 
     private fun beginMonitoring() {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+        val routeWarning = audioManager?.let { AudioRoutePolicy.connectedWarning(it) }
+        if (routeWarning != null) MonitorStore.log("Audio route: $routeWarning")
+        if (audioManager != null) {
+            runCatching {
+                audioManager.mode = android.media.AudioManager.MODE_NORMAL
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = true
+            }
+        }
+        staleGuard.reset()
         val started = if (NativeAudioBridge.isRunning()) {
             NativeAudioBridge.reconfigureBand(config.mode.wireOrdinal, config.bandLowHz, config.bandHighHz) ||
                 restartEngine(config)
@@ -385,7 +424,7 @@ class MonitorRuntime(
         imu.start()
         bio.setCpapMode(config.cpap)
         bio.start()
-        bio.setHearConfig(settings.hearEndpoint, settings.hearConsent)
+        bio.setHearConfig(settings.hearEndpoint, settings.hearConsent, settings.hearToken)
         focus.request()
         escalation.warmUp()
         uplink.start(
@@ -410,7 +449,7 @@ class MonitorRuntime(
                 phase = Phase.MONITORING,
                 preset = presetController.label,
                 sampleRate = NativeAudioBridge.sampleRate(),
-                statusLine = "Monitoring",
+                statusLine = routeWarning ?: "Monitoring",
                 paused = false,
                 acknowledged = false,
                 nightStartedAtMs = if (it.nightStartedAtMs == 0L) startedAtMs else it.nightStartedAtMs,
@@ -447,6 +486,26 @@ class MonitorRuntime(
         val snapshot = TelemetrySnapshot.fromFloats(telemetryBuf)
         lastTelemetry = snapshot
         stats.observe(snapshot)
+
+        // Stale-frame guard: a live stream advances `frame` about 47 times per
+        // second. If the snapshot stops changing for 500 ms the HAL is wedged
+        // (not a quiet room), so log it and run the same reopen path as a fault.
+        if (staleGuard.observe(snapshot.frame, System.currentTimeMillis())) {
+            routeFault = true
+            MonitorStore.update {
+                it.copy(sensorFault = true, statusLine = "SENSOR_FAULT: telemetry stalled")
+            }
+            MonitorStore.log(
+                "SENSOR_FAULT: telemetry frame unchanged for $STALE_TELEMETRY_MS ms. Reopening input.",
+            )
+            val reopened = NativeAudioBridge.reopenInput(NativeAudioBridge.inputPreset())
+            if (reopened < 0) {
+                MonitorStore.log("Input stream could not reopen after stalled telemetry.")
+            } else {
+                routeFault = false
+                presetController.reset(reopened)
+            }
+        }
 
         val presetAction = presetController.poll()
         if (presetAction != InputPresetController.Action.NONE) {
@@ -836,6 +895,7 @@ class MonitorRuntime(
         wheezeCount = wheeze,
         bedExits = bedExits,
         avgSqi = if (sqiFrames == 0) 0f else (sqiSum / sqiFrames).toFloat(),
+        ageProfile = config.ageProfile,
     )
 
     private class NightStats {
@@ -881,6 +941,7 @@ class MonitorRuntime(
 
     companion object {
         private const val POLL_MS = 40L
+        private const val STALE_TELEMETRY_MS = 500L
         private const val UI_EVERY = 3L // ~8 Hz UI, 25 Hz control
         private const val SETTLE_MS = 45L
         private const val SLOT_SETTLE_MS = 225L

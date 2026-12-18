@@ -8,6 +8,8 @@ export interface LbtReport {
   peakDb: number;
   floorDb: number;
   marginDb: number;
+  /** Frequency of the strongest in-band peak, Hz, for sub-band hopping. */
+  peakHz: number;
 }
 
 export interface SweepProbe {
@@ -64,12 +66,28 @@ export function lbtFromSpectrum(spectrum: Float32Array, sampleRate: number): Lbt
   const floorDb = meanBand(spectrum, sampleRate, 8000, 14000);
   const peakDb = peakInBand(spectrum, sampleRate, 16500, 21500);
   const marginDb = Math.round((peakDb - floorDb) * 10) / 10;
-  return { occupied: marginDb >= 12, peakDb, floorDb, marginDb };
+  // Peak frequency in 16.5-21.5 kHz, used to pick a clean sub-band to hop to.
+  const df = binHz(spectrum, sampleRate);
+  const lo = Math.max(0, Math.floor(16500 / df));
+  const hi = Math.min(spectrum.length - 1, Math.ceil(21500 / df));
+  let bestBin = lo;
+  let bestVal = -200;
+  for (let i = lo; i <= hi; i++) {
+    const v = spectrum[i];
+    if (Number.isFinite(v) && v > bestVal) {
+      bestVal = v;
+      bestBin = i;
+    }
+  }
+  const peakHz = Math.round((bestBin + 0.5) * df);
+  return { occupied: marginDb >= 12, peakDb, floorDb, marginDb, peakHz };
 }
 
 /** Accumulate several LBT snapshots: the loudest one wins. */
 export function mergeLbt(reports: LbtReport[]): LbtReport {
-  if (reports.length === 0) return { occupied: false, peakDb: -120, floorDb: -120, marginDb: 0 };
+  if (reports.length === 0) {
+    return { occupied: false, peakDb: -120, floorDb: -120, marginDb: 0, peakHz: 0 };
+  }
   return reports.reduce((a, b) => (b.marginDb > a.marginDb ? b : a));
 }
 

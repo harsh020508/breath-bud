@@ -31,7 +31,7 @@ class HearClient(
 ) {
     constructor(configProvider: () -> HearConfig?) : this(configProvider, System::currentTimeMillis, null)
 
-    data class HearConfig(val endpoint: String, val consented: Boolean)
+    data class HearConfig(val endpoint: String, val consented: Boolean, val token: String = "")
 
     data class HttpResult(val statusCode: Int, val body: String)
 
@@ -78,7 +78,7 @@ class HearClient(
                 if (postBytes != null) {
                     postBytes.invoke(targetUrl, payload)
                 } else {
-                    httpPost(targetUrl, payload)
+                    httpPost(targetUrl, payload, config.token)
                 }
             }
             if (result.statusCode !in 200..299) {
@@ -123,7 +123,7 @@ class HearClient(
         }
     }
 
-    private fun httpPost(targetUrl: String, payload: ByteArray): HttpResult {
+    private fun httpPost(targetUrl: String, payload: ByteArray, token: String): HttpResult {
         var connection: HttpURLConnection? = null
         return try {
             connection = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
@@ -136,6 +136,7 @@ class HearClient(
                 setRequestProperty("x-sample-rate", SAMPLE_RATE.toString())
                 setRequestProperty("x-samples", SAMPLES.toString())
                 setRequestProperty("x-breathbud-stage", "6")
+                if (token.isNotBlank()) setRequestProperty("X-Hear-Token", token.trim())
                 setFixedLengthStreamingMode(payload.size)
             }
             connection.outputStream.use { it.write(payload) }

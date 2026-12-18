@@ -70,7 +70,8 @@ class NativeEscalationManager(
 
     private var ticker: Job? = null
     private var alertId: String? = null
-    private var activeEscalation: Boolean = false
+    @Volatile private var activeEscalation: Boolean = false
+    private val gate = EscalationGate()
     private var lastPng: ByteArray? = null
     private var lastPacket: AlertPacket? = null
 
@@ -138,6 +139,7 @@ class NativeEscalationManager(
 
     /** Bedside tap, notification action, spoken reply or a remote ack. */
     fun acknowledge(source: String) {
+        gate.cancel()
         val wasArmed = planner.acknowledge()
         if (!wasArmed && !siren.playing && alertId == null && !activeEscalation) return
         activeEscalation = false
@@ -157,6 +159,7 @@ class NativeEscalationManager(
     }
 
     fun stop() {
+        gate.cancel()
         activeEscalation = false
         vocal.reset()
         ticker?.cancel()
@@ -205,8 +208,10 @@ class NativeEscalationManager(
     // ------------------------------------------------------------- delivery
 
     private suspend fun deliverPrimary(packet: AlertPacket, png: ByteArray?) {
+        val token = gate.token()
         val first = caregivers.firstOrNull()
         val ok = deliver(0, packet, png)
+        if (!gate.isCurrent(token) || !activeEscalation) return
         if (!ok) {
             // The relay and every remote channel failed: the ladder still has to
             // leave the device, so fall back to the offline SMS path immediately.
@@ -214,6 +219,9 @@ class NativeEscalationManager(
             sendSms(packet)
         }
         if (first == null) onStatus("No caregiver configured for the remote alert.")
+        // Re-check the ack race after the network await: an acknowledgement that
+        // landed while deliver() was in flight must keep the cascade disarmed.
+        if (!gate.isCurrent(token) || !activeEscalation) return
         if (planner.armed) return
         // Arm only once, after the primary attempt, so the 30 s clock is honest.
         // The planner is local; gating this on a cloud alert id meant an offline
@@ -235,7 +243,7 @@ class NativeEscalationManager(
             if (putNtfy(caregiver, packet, png)) return true
         }
         if (caregiver.telegramBotToken.isNotBlank() && caregiver.telegramChatId.isNotBlank()) {
-            if (postTelegram(caregiver, packet)) return true
+            if (postTelegram(caregiver, packet, png)) return true
         }
         return false
     }
@@ -283,20 +291,35 @@ class NativeEscalationManager(
         }
     }
 
-    private suspend fun postTelegram(caregiver: CaregiverChannel, packet: AlertPacket): Boolean =
-        withContext(Dispatchers.IO) {
-            val body = kotlinx.serialization.json.buildJsonObject {
-                put("chat_id", caregiver.telegramChatId)
-                put("text", AlertText.body(packet))
-                put("disable_web_page_preview", true)
-            }
-            val request = Request.Builder()
-                .url("https://api.telegram.org/bot${caregiver.telegramBotToken}/sendMessage")
-                .post(body.toString().toRequestBody(JSON))
-                .build()
-            runCatching { http.newCall(request).execute().use { it.isSuccessful } }
-                .getOrDefault(false)
+    private suspend fun postTelegram(
+        caregiver: CaregiverChannel,
+        packet: AlertPacket,
+        png: ByteArray?,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (png != null && png.isNotEmpty()) {
+            val photo = telegramPhotoRequest(
+                botToken = caregiver.telegramBotToken,
+                chatId = caregiver.telegramChatId,
+                caption = AlertText.body(packet),
+                png = png,
+            )
+            val photoOk = runCatching {
+                http.newCall(photo).execute().use { it.isSuccessful }
+            }.getOrDefault(false)
+            if (photoOk) return@withContext true
         }
+        val body = kotlinx.serialization.json.buildJsonObject {
+            put("chat_id", caregiver.telegramChatId)
+            put("text", AlertText.body(packet))
+            put("disable_web_page_preview", true)
+        }
+        val request = Request.Builder()
+            .url("https://api.telegram.org/bot${caregiver.telegramBotToken}/sendMessage")
+            .post(body.toString().toRequestBody(JSON))
+            .build()
+        runCatching { http.newCall(request).execute().use { it.isSuccessful } }
+            .getOrDefault(false)
+    }
 
     private fun sendSms(packet: AlertPacket) {
         val phones = caregivers.map { it.phone }.filter { it.isNotBlank() }

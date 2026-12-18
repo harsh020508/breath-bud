@@ -17,6 +17,7 @@ then keeps running on YAMNet alone.
 
 from __future__ import annotations
 
+import hmac
 import os
 from pathlib import Path
 from typing import Any
@@ -178,13 +179,13 @@ def _allowed_origins() -> list[str]:
 
 def create_app(backend: HearBackend | None = None) -> FastAPI:
     service = backend or HearBackend()
-    app = FastAPI(title="BreathBud HeAR verifier", version="1.0.1", docs_url=None, redoc_url=None)
+    app = FastAPI(title="BreathBud HeAR verifier", version="1.0.2", docs_url=None, redoc_url=None)
 
     app.add_middleware(
         CORSMiddleware,
         allow_origins=_allowed_origins(),
         allow_methods=["POST", "GET", "OPTIONS"],
-        allow_headers=["content-type", "x-sample-rate", "x-samples", "x-breathbud-stage"],
+        allow_headers=["content-type", "x-sample-rate", "x-samples", "x-breathbud-stage", "x-hear-token"],
         max_age=86400,
         allow_credentials=False,
     )
@@ -202,6 +203,7 @@ def create_app(backend: HearBackend | None = None) -> FastAPI:
                 "samples": SAMPLES,
                 "payload_bytes": PAYLOAD_BYTES,
                 "audio_persisted_bytes": AUDIO_BYTES_PERSISTED,
+                "token_required": bool(os.environ.get("HEAR_SHARED_SECRET", "").strip()),
             }
         )
 
@@ -210,9 +212,20 @@ def create_app(backend: HearBackend | None = None) -> FastAPI:
         request: Request,
         x_sample_rate: str | None = Header(default=None, alias="x-sample-rate"),
         x_samples: str | None = Header(default=None, alias="x-samples"),
+        x_hear_token: str | None = Header(default=None, alias="x-hear-token"),
     ) -> JSONResponse:
         import time
 
+        # Optional shared-secret gate (default off). When HEAR_SHARED_SECRET is
+        # set, clients must send the same value in X-Hear-Token.
+        secret = os.environ.get("HEAR_SHARED_SECRET", "").strip()
+        if secret:
+            supplied = (x_hear_token or "").strip()
+            if not supplied or not hmac.compare_digest(supplied, secret):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="invalid or missing X-Hear-Token",
+                )
         started = time.perf_counter()
         length = request.headers.get("content-length")
         if length is not None and length.isdigit() and int(length) > PAYLOAD_BYTES:

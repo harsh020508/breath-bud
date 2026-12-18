@@ -44,10 +44,15 @@ pub const FRAME_N: usize = range_engine::FRAME_N;
 
 /// Number of transmitted frames kept so the reference can lag the receive frame.
 const TX_HIST: usize = 8;
-/// The received frame is the echo of the frame emitted `TX_LAG` frames ago.
-const TX_LAG: usize = 1;
-/// Transmit RMS level (PRD 5.1: hard cap 75 %).
+/// Valid echo-lag candidates, in frames (1..=TX_HIST-1). The real lag depends on
+/// the OS/HAL ring buffering and is found at runtime (PRD 5.3 step 4).
+const LAG_MIN: usize = 1;
+const LAG_MAX: usize = TX_HIST - 1;
+/// Transmit RMS level before the adaptive gain (PRD 5.1: hard cap 75 %).
 const TX_LEVEL: f32 = 0.35;
+/// Adaptive gain limits (PRD 5.1): 5 %..75 % RMS.
+const TX_GAIN_MIN: f32 = 0.05;
+const TX_GAIN_MAX: f32 = 0.75;
 /// Motion gate on the chest velocity, mm/s.
 const MOTION_MM_S: f32 = 100.0;
 /// Heavy analysis period, frames (0.512 s).
@@ -99,6 +104,17 @@ impl AgeProfile {
             AgeProfile::Adult => 28.0,
             AgeProfile::Child => 38.0,
             AgeProfile::Infant => 65.0,
+        }
+    }
+
+    /// Highest rate the BPM estimator accepts as a breath interval. Anything
+    /// faster is clipped as an artefact. Infant tachypnea reaches ~81 bpm, so the
+    /// floor must sit above that (60 / 85 = 0.71 s).
+    pub fn max_bpm(self) -> f32 {
+        match self {
+            AgeProfile::Adult => 50.0,
+            AgeProfile::Child => 60.0,
+            AgeProfile::Infant => 85.0,
         }
     }
 
@@ -403,6 +419,12 @@ pub struct BreathBudEngine {
     p2p_filled: usize,
 
     frame: u64,
+    /// Selected echo lag in frames and its locked matched-filter score.
+    tx_lag: usize,
+    lag_score: f32,
+    lag_bad: u8,
+    /// Adaptive transmit gain, RMS (PRD 5.1).
+    tx_gain: f32,
     k0_locked: i32,
     calibrated: bool,
     cal_max: [f32; 3],
@@ -442,6 +464,7 @@ pub struct BreathBudEngine {
     p2p_gate: f32,
     bcg: bool,
     cough_count: u32,
+    cough_last_frame: i64,
     arc_r: f32,
     arc_rms: f32,
     arc_ok: bool,
@@ -539,7 +562,11 @@ impl BreathBudEngine {
             p2p_filled: 0,
 
             frame: 0,
-            k0_locked: 0,
+            tx_lag: 1,
+            lag_score: 0.0,
+            lag_bad: 0,
+            tx_gain: TX_LEVEL,
+            k0_locked: -1,
             calibrated: false,
             cal_max: [-120.0; 3],
             cal_ref: [-120.0; 3],
@@ -575,6 +602,7 @@ impl BreathBudEngine {
             p2p_gate: 0.0,
             bcg: false,
             cough_count: 0,
+            cough_last_frame: -1_000_000,
             arc_r: 0.0,
             arc_rms: 0.0,
             arc_ok: false,
@@ -615,26 +643,71 @@ impl BreathBudEngine {
 
     /// Fill `tx_out` with the next transmit frame and process `rx_in`.
     ///
-    /// `rx_in` is the echo of the frame emitted `TX_LAG` frames earlier.
+    /// `rx_in` is the echo of a frame emitted an unknown `tx_lag` frames earlier;
+    /// the lag is found at runtime during calibration (PRD 5.3 step 4).
     pub fn process_frame(&mut self, rx_in: &[f32; FRAME_N], tx_out: &mut [f32; FRAME_N]) -> FrameTelemetry {
         self.frame += 1;
         let fps = self.fps;
         let dt = 1.0 / fps;
 
-        // 1. matched filter against the previously emitted frame
-        let ref_idx = (self.tx_head + TX_HIST - TX_LAG) % TX_HIST;
-        self.ref_buf.copy_from_slice(&self.tx_hist[ref_idx]);
-        self.rg.cir(rx_in, &self.ref_buf);
+        // 1. matched filter against the transmitted frame with the locked echo lag.
+        // During calibration (and after a sudden score collapse) search every lag
+        // and lock the one whose CIR has the highest peak-to-floor ratio.
+        let search = (!self.calibrated && (self.frame <= 2 || self.frame % 8 == 1)) || self.lag_bad >= 10;
+        if search {
+            let mut best_lag = self.tx_lag;
+            let mut best_score = -1.0f32;
+            for lag in LAG_MIN..=LAG_MAX {
+                self.cir_with_lag(rx_in, lag);
+                let s = self.lag_score_ratio();
+                if s > best_score {
+                    best_score = s;
+                    best_lag = lag;
+                }
+            }
+            self.cir_with_lag(rx_in, best_lag);
+            self.tx_lag = best_lag;
+            self.lag_score = best_score.max(1.0);
+            self.lag_bad = 0;
+        } else {
+            self.cir_with_lag(rx_in, self.tx_lag);
+            let s = self.lag_score_ratio();
+            if self.calibrated {
+                if s < 0.5 * self.lag_score {
+                    self.lag_bad = self.lag_bad.saturating_add(1);
+                } else {
+                    self.lag_bad = 0;
+                    self.lag_score = 0.99 * self.lag_score + 0.01 * s;
+                }
+            } else {
+                self.lag_bad = 0;
+                if s > self.lag_score {
+                    self.lag_score = s;
+                }
+            }
+        }
 
         // 2. direct-path anchor, sub-bin alignment, phase normalisation.
         // The integer bin is latched once: re-searching it every frame lets it hop
         // by one bin, which would inject a 2.5 rad phase step into every echo.
-        // Re-acquire until the 3 s calibration has passed: on the very first frames
-        // the microphone still holds silence and the peak would latch on noise.
-        if self.k0_locked == 0 || !self.calibrated {
+        // Re-acquire until calibration has passed: on the very first frames the
+        // microphone still holds silence and the peak would latch on noise.
+        if self.k0_locked < 0 || !self.calibrated {
             self.k0_locked = self.rg.acquire_k0();
+        } else if self.k0_locked >= 0 {
+            // Slow drift tracking around the anchor with hysteresis, so noise or
+            // a single jittered frame never moves it.
+            let cand = self.rg.track_k0(self.k0_locked, 2.0);
+            if cand != self.k0_locked {
+                let n = FRAME_N as i32;
+                let cur = self.rg.mag[self.k0_locked.rem_euclid(n) as usize];
+                let new = self.rg.mag[cand.rem_euclid(n) as usize];
+                if new > 1.5 * cur {
+                    self.k0_locked = cand;
+                }
+            }
         }
-        let sub = self.rg.parabolic_peak(self.k0_locked);
+        let sub = self.rg.parabolic_peak(self.k0_locked.max(0));
         let shift = self.rg.smooth_anchor(sub);
         self.rg.align(shift);
         self.rg.mti(MTI_ALPHA);
@@ -749,6 +822,16 @@ impl BreathBudEngine {
             self.bg_delta = 0.0;
         }
 
+        // 7b. adaptive transmit gain: ramp up until SNR >= 15 dB, ease down
+        // when the echo is very strong (PRD 5.1, hard cap 75 %).
+        if self.frame % 8 == 0 {
+            if self.snr_db < 15.0 {
+                self.tx_gain = (self.tx_gain * 1.02).min(TX_GAIN_MAX);
+            } else if self.snr_db > 30.0 {
+                self.tx_gain = (self.tx_gain * 0.998).max(TX_GAIN_MIN);
+            }
+        }
+
         // 8. heavy analysis every 24 frames
         if self.frame % ANALYZE_EVERY == 0 {
             self.analyze();
@@ -823,6 +906,15 @@ impl BreathBudEngine {
         };
         let out = self.sentinel.step(&input);
 
+        // 10b. entering a sensor fault clears the calibration latch, so the
+        // anchor is re-acquired and cal_ref is refreshed on the 3 s recalibration.
+        if out.state == SentinelState::SensorFault && self.prev_state != SentinelState::SensorFault {
+            self.calibrated = false;
+            self.k0_locked = -1;
+            self.cal_max = [-120.0; 3];
+            self.cal_body_rms = 0.0;
+        }
+
         // 11. background snapshot on the way out of the bed
         if out.state == SentinelState::MotionPause && self.prev_state != SentinelState::MotionPause {
             self.bg_pre.copy_from_slice(&self.rg.b);
@@ -859,8 +951,10 @@ impl BreathBudEngine {
             self.gasp_frames[self.gasp_n % 8] = self.frame;
             self.gasp_n = self.gasp_n.wrapping_add(1);
         }
-        if cough_edge {
+        // Acoustic cough count: rising edge only, 1 s refractory.
+        if cough_edge && (self.frame as i64 - self.cough_last_frame) as f32 >= self.fps {
             self.cough_count = self.cough_count.saturating_add(1);
+            self.cough_last_frame = self.frame as i64;
         }
 
         // Agonal bypass: >=2 distinct gasps inside 30 s, speech/music gate OFF,
@@ -996,6 +1090,35 @@ impl BreathBudEngine {
                 self.noise.fill(&mut self.tx_buf);
             }
         }
+        let gain = (self.tx_gain / TX_LEVEL).clamp(TX_GAIN_MIN / TX_LEVEL, TX_GAIN_MAX / TX_LEVEL);
+        if (gain - 1.0).abs() > 1e-6 {
+            for v in self.tx_buf.iter_mut() {
+                *v *= gain;
+            }
+        }
+    }
+
+    /// Run the matched filter against the transmit frame emitted `lag` frames ago.
+    fn cir_with_lag(&mut self, rx_in: &[f32; FRAME_N], lag: usize) {
+        let ref_idx = (self.tx_head + TX_HIST - lag.clamp(LAG_MIN, LAG_MAX)) % TX_HIST;
+        self.ref_buf.copy_from_slice(&self.tx_hist[ref_idx]);
+        self.rg.cir(rx_in, &self.ref_buf);
+    }
+
+    /// Peak-to-mean ratio of the raw CIR: high only when rx matches the reference.
+    fn lag_score_ratio(&self) -> f32 {
+        let n = self.rg.n();
+        let mut peak = 0.0f32;
+        let mut sum = 0.0f64;
+        for k in 0..n {
+            let v = self.rg.mag[k];
+            if v > peak {
+                peak = v;
+            }
+            sum += v as f64;
+        }
+        let mean = (sum / n as f64) as f32;
+        peak / mean.max(1e-12)
     }
 
     fn imu_bad(&self) -> bool {
@@ -1012,14 +1135,15 @@ impl BreathBudEngine {
         }
     }
 
-    /// Median-free noise floor estimate: mean `|D|` over the 1.6-3.0 m band.
+    /// Noise floor estimate: mean `|h|` over the 1.6-3.2 m band of the aligned
+    /// CIR (the raw CIR can contain the direct path at any loopback latency).
     fn noise_floor(&self) -> f32 {
         let lo = m_to_bins(1.60, self.fs) as usize;
         let hi = (m_to_bins(3.20, self.fs) as usize).min(FRAME_N / 2 - 1);
         let mut acc = 0.0f64;
         let mut count = 0usize;
         for k in lo..hi.max(lo + 1) {
-            acc += self.rg.mag[k] as f64;
+            acc += self.rg.aligned[k].norm() as f64;
             count += 1;
         }
         (acc / count.max(1) as f64) as f32
@@ -1091,15 +1215,14 @@ impl BreathBudEngine {
             &mut self.filtered[..len],
         );
 
-        // BPM with outlier clipping
-        let res: BpmResult = metrics::bpm_from_crossings(&self.filtered[..len], fps, 1.2);
+        // BPM with outlier clipping. The interval floor is age-aware so infant
+        // tachypnea (up to ~81 bpm) is not clipped away as an artefact.
+        let min_interval_s = 60.0 / self.config.age_profile.max_bpm();
+        let res: BpmResult = metrics::bpm_from_crossings(&self.filtered[..len], fps, min_interval_s);
         if res.intervals >= 2 && res.bpm.is_finite() {
             self.bpm = res.bpm;
         }
         self.bpm_intervals = res.intervals.min(255) as u8;
-        if res.cough_clipped > 0 && self.bpm_intervals > 0 {
-            self.cough_count = self.cough_count.saturating_add(1);
-        }
 
         // tidal depth against the 10-minute baseline
         self.p2p8 = metrics::p2p(&self.filtered[len - short..len]) as f32;
@@ -1185,7 +1308,8 @@ impl BreathBudEngine {
             acc += v * v;
         }
         let rms = (acc / short as f64).sqrt();
-        self.bcg = rms > 0.03;
+        // BCG is only meaningful inside an apnea / low-motion window (PRD 5.4).
+        self.bcg = self.apnea_s >= 3.0 && self.motion_mm_s <= MOTION_MM_S && rms > 0.03;
     }
 
     fn telemetry(&mut self, out: SentinelOutput) -> FrameTelemetry {
