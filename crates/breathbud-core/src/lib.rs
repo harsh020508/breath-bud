@@ -55,6 +55,14 @@ const TX_GAIN_MIN: f32 = 0.05;
 const TX_GAIN_MAX: f32 = 0.75;
 /// Motion gate on the chest velocity, mm/s.
 const MOTION_MM_S: f32 = 100.0;
+/// Displacement p2p below this is too weak to trust the BPM estimate, mm.
+const WEAK_P2P_MM: f32 = 3.0;
+/// SQI cap while the signal is weak. Stays above the 25-point fault floor.
+const WEAK_SQI_CAP: u8 = 34;
+/// Minimum range-lock periodicity score that confirms a body in bed.
+/// Still reflectors in an empty room score up to 0.20; real 1-8 mm breaths
+/// score 0.29-0.82, so 0.25 keeps a margin on both sides.
+const BODY_LOCK_SCORE_MIN: f32 = 0.25;
 /// Heavy analysis period, frames (0.512 s).
 const ANALYZE_EVERY: u64 = 24;
 /// Range-lock period, frames (2 s at 46.875 Hz).
@@ -447,6 +455,9 @@ pub struct BreathBudEngine {
     /// Seconds the body echo has been missing.
     body_gone_s: f32,
     body_ok: bool,
+    /// The torso echo was confirmed by a breath or a motion burst. A static
+    /// reflector in an empty room must not count as a body.
+    body_seen: bool,
     stream_filt: f64,
     stream_prev: f64,
     apnea_s: f32,
@@ -586,6 +597,7 @@ impl BreathBudEngine {
             burst_age: 100.0,
             body_gone_s: 0.0,
             body_ok: false,
+            body_seen: false,
             stream_filt: 0.0,
             stream_prev: 0.0,
             apnea_s: 0.0,
@@ -805,8 +817,16 @@ impl BreathBudEngine {
         self.body_ok = self.cal_body_rms > 0.0 && self.body_rms > 0.50 * self.cal_body_rms;
         if self.body_ok {
             self.body_gone_s = 0.0;
+            // Confirm a body only when the range lock sees breathing periodicity,
+            // so a static reflector in an empty room cannot count as one.
+            if self.bl.locked && self.bl.score >= BODY_LOCK_SCORE_MIN {
+                self.body_seen = true;
+            }
         } else {
             self.body_gone_s += dt;
+            if self.body_gone_s > 1.0 {
+                self.body_seen = false;
+            }
         }
         let body_lost = self.body_gone_s > 1.0;
         // factor 1: the multi-bin body echo is gone (debounced)
@@ -887,6 +907,7 @@ impl BreathBudEngine {
             bg_delta: if self.body_ok { 0.0 } else { self.bg_delta },
             exit_signature: self.exit_signature,
             sqi: self.sqi,
+            body_present: self.body_ok && self.body_seen,
             muted,
             occluded,
             route_hijack: false,
@@ -913,6 +934,7 @@ impl BreathBudEngine {
             self.k0_locked = -1;
             self.cal_max = [-120.0; 3];
             self.cal_body_rms = 0.0;
+            self.body_seen = false;
         }
 
         // 11. background snapshot on the way out of the bed
@@ -1008,6 +1030,11 @@ impl BreathBudEngine {
         } else {
             0.0
         }
+    }
+
+    /// Diagnostic: range-lock state and its periodicity score.
+    pub fn debug_lock(&self) -> (bool, f32) {
+        (self.bl.locked, self.bl.score)
     }
 
     /// `|D_m[k]|` of the last frame, for the waterfall view.
@@ -1295,6 +1322,13 @@ impl BreathBudEngine {
         // SQI: in-band SNR plus lag-1 autocorrelation
         let lag1 = metrics::lag1_autocorr(&self.filtered[len - short..len]);
         self.sqi = metrics::signal_quality(self.snr_db, lag1);
+        // Low-confidence gate: a chest motion under 3 mm peak-to-peak is too
+        // weak to trust the rate estimate. Report no BPM and cap SQI so the UI
+        // shows a weak signal instead of a wrong number.
+        if self.calibrated && self.p2p8 < WEAK_P2P_MM {
+            self.bpm = 0.0;
+            self.sqi = self.sqi.min(WEAK_SQI_CAP);
+        }
 
         // experimental BCG in the 0.8-2.5 Hz band
         let fb = self.filt_bcg;
@@ -1346,7 +1380,7 @@ impl BreathBudEngine {
             bcg_present: self.bcg,
             cough_count: self.cough_count,
             bg_delta: self.bg_delta,
-            body_present: self.body_ok,
+            body_present: self.body_ok && self.body_seen,
             p2p_mm: self.p2p8,
             arc_centre: [self.chest_c.0, self.chest_c.1],
             arc_radius: self.arc_r,

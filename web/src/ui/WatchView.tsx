@@ -4,7 +4,7 @@ import { RealtimeChannel } from '../cloud/realtime';
 import { ackAlert, fetchSession, patchPushSubscriptions, type SessionRow } from '../cloud/supabase';
 import { connectionLabel } from '../cloud/uplink';
 import type { Telemetry1Hz } from '../hooks';
-import { STATE_LABEL, sqiTone, type SentinelState } from '../wasm/abi';
+import { STATE_LABEL, isWeakSignal, sqiTone, type SentinelState } from '../wasm/abi';
 import { subscribeToPush } from '../alerts/push';
 import { parseStoredSubscription, type PushSubscriptionJson } from '../alerts/channels';
 
@@ -241,7 +241,16 @@ export function WatchView({ pairCode }: Props) {
         <div className="metrics">
           <div className="metric">
             <div className="k">Breathing</div>
-            <div className="v">{effective && effective.bpm > 0 ? effective.bpm.toFixed(0) : '--'}<small>bpm</small></div>
+            <div className="v">
+              {effective && isWeakSignal(effective) ? (
+                'Weak signal'
+              ) : (
+                <>
+                  {effective && effective.bpm > 0 ? effective.bpm.toFixed(0) : '--'}
+                  <small>bpm</small>
+                </>
+              )}
+            </div>
           </div>
           <div className="metric">
             <div className="k">Signal quality</div>

@@ -1,4 +1,4 @@
-import { STATE_LABEL, sqiTone, type Telemetry } from '../wasm/abi';
+import { STATE_LABEL, isWeakSignal, sqiTone, type Telemetry } from '../wasm/abi';
 
 interface Props {
   telemetry: Telemetry | null;
@@ -25,6 +25,7 @@ export function NightClock({
 }: Props) {
   const tone = telemetry ? sqiTone(telemetry.sqi) : 'bad';
   const state = telemetry?.state ?? 'CALIBRATING';
+  const weak = telemetry !== null && isWeakSignal(telemetry);
   const bpm = telemetry && telemetry.bpm > 0 ? telemetry.bpm.toFixed(0) : '--';
 
   return (
@@ -40,8 +41,14 @@ export function NightClock({
       <div className="clock-middle">
         <div className="clock-time">{clock}</div>
         <div className="clock-bpm">
-          <span className="num">{bpm}</span>
-          <span className="unit">bpm</span>
+          {weak ? (
+            <span className="num">Weak signal</span>
+          ) : (
+            <>
+              <span className="num">{bpm}</span>
+              <span className="unit">bpm</span>
+            </>
+          )}
         </div>
         <div className="clock-sub">
           {telemetry?.locked ? `${telemetry.lockedRangeCm.toFixed(0)} cm · chest locked` : 'acquiring chest'}

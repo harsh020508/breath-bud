@@ -15,6 +15,7 @@ const calm = (over: Partial<EscalationObservable> = {}): EscalationObservable =>
   bpm: 14,
   sqi: 82,
   apneaS: 0,
+  bodyPresent: true,
   ...over,
 });
 
@@ -81,9 +82,18 @@ describe('local escalation ladder', () => {
     expect(calls.packets[0].tier).toBe(3);
     expect(calls.packets[0].apneaS).toBe(35);
     expect(calls.packets[0].waveformPng).not.toBeNull();
-    expect(calls.packets[0].trigger).toMatch(/No breath for 35 s/);
+    expect(calls.packets[0].trigger).toMatch(/No breath for 35 s, body in bed/);
     expect(acks).toBe(0);
     expect(esc.activeTier).toBe(3);
+  });
+
+  it('omits the body-in-bed phrase when bodyPresent is false', async () => {
+    const { calls, deps } = makeDeps();
+    const esc = new LocalEscalation(deps, () => undefined);
+    esc.observe(FIRING(3, { bodyPresent: false }), 100);
+    await flush();
+    expect(calls.packets).toHaveLength(1);
+    expect(calls.packets[0].trigger).not.toContain('body in bed');
   });
 
   it('stops everything when the sentinel leaves escalation', () => {

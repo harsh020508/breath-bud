@@ -136,7 +136,7 @@ fun DashboardScreen(
 
         // Metric row
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            MetricTile("BPM", "${t.bpm.toInt()}", "bpm", Modifier.weight(1f), if (t.bpm < 6f && t.bpm > 0f) Bb.SignalRed else Bb.Text)
+            MetricTile("BPM", if (t.bpm > 0f) "${t.bpm.toInt()}" else "—", if (t.sqi < 35 && t.bpm <= 0f) "weak signal" else "bpm", Modifier.weight(1f), if (t.bpm < 6f && t.bpm > 0f) Bb.SignalRed else Bb.Text)
             MetricTile("SQI", "${t.sqi}", "/100", Modifier.weight(1f), sqiColor(t.sqi))
             MetricTile("Apnea", "${t.apneaS.toInt()}", "s", Modifier.weight(1f), if (t.apneaS >= 10f) Bb.SignalRed else Bb.Text)
         }

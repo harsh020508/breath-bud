@@ -241,6 +241,11 @@ export function metersToBin(m: number, sampleRate: number): number {
   return m / binSizeM(sampleRate);
 }
 
+/** True when the engine has no reliable rate because chest motion is too weak. */
+export function isWeakSignal(t: { state: SentinelState; bpm: number; sqi: number }): boolean {
+  return t.state === 'MONITORING' && t.bpm <= 0 && t.sqi < 35;
+}
+
 /** Colour classes for the SQI dot: green, amber, red. */
 export function sqiTone(sqi: number): 'good' | 'warn' | 'bad' {
   if (sqi >= 65) return 'good';

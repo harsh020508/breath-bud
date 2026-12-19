@@ -140,8 +140,11 @@ fun NightClockScreen(
                         .background(dotColor, CircleShape),
                 )
                 Spacer(Modifier.width(10.dp))
+                val weak = state.telemetry.state == SentinelState.MONITORING &&
+                    state.telemetry.bpm <= 0f && state.telemetry.sqi < 35
                 Text(
-                    "${state.telemetry.bpm.toInt()} breaths/min · SQI ${state.telemetry.sqi}",
+                    if (weak) "Weak signal · SQI ${state.telemetry.sqi}"
+                    else "${state.telemetry.bpm.toInt()} breaths/min · SQI ${state.telemetry.sqi}",
                     style = BbType.Readout,
                     color = Bb.Text,
                 )

@@ -624,6 +624,11 @@ class MonitorRuntime(
     }
 
     private fun fireEscalation(snapshot: TelemetrySnapshot, tier: Int) {
+        // A quiet room with no confirmed body must never start the ladder.
+        if (!snapshot.bodyPresent) {
+            MonitorStore.log("No body detected. Escalation held (tier $tier).")
+            return
+        }
         val packet = AlertPacket(
             trigger = triggerText(snapshot, tier),
             bpm = snapshot.bpm,

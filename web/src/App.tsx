@@ -225,6 +225,7 @@ export function App() {
           bpm: f.telemetry.bpm,
           sqi: f.telemetry.sqi,
           apneaS: f.telemetry.apneaS,
+          bodyPresent: f.telemetry.bodyPresent,
         },
         f.tsMs,
       );

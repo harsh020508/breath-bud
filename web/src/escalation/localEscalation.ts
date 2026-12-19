@@ -18,6 +18,7 @@ export interface EscalationObservable {
   bpm: number;
   sqi: number;
   apneaS: number;
+  bodyPresent: boolean;
 }
 
 export interface EscalationDeps {
@@ -80,7 +81,7 @@ export class LocalEscalation {
       const generation = ++this.generation;
       const packetBase = {
         tsMs,
-        trigger: `No breath for ${Math.round(m.apneaS)} s, body in bed, no reply. ${Math.round(m.bpm)} bpm, SQI ${Math.round(m.sqi)}.`,
+        trigger: `No breath for ${Math.round(m.apneaS)} s, ${m.bodyPresent ? 'body in bed, ' : ''}no reply. ${Math.round(m.bpm)} bpm, SQI ${Math.round(m.sqi)}.`,
         tier: 3,
         bpm: m.bpm,
         sqi: m.sqi,

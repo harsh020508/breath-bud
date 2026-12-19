@@ -4,7 +4,12 @@
 //! No DSP is mocked. `sim::Scene` builds the receive frame from delayed copies of the
 //! transmitted frame plus noise, and the engine sees nothing else.
 
+use std::sync::Mutex;
 use std::time::Instant;
+
+/// Serialises the tests that use many threads or measure frame time, so the
+/// compute-budget test never shares the CPU with them.
+static CPU_LOCK: Mutex<()> = Mutex::new(());
 
 use breathbud_core::sim::{Motion, Reflector, Scene};
 use breathbud_core::{
@@ -391,11 +396,241 @@ fn white_noise_mode_measures_26_bpm() {
 }
 
 // ---------------------------------------------------------------------------
+// 10b. Empty room: a still reflector and no breathing must never escalate
+// ---------------------------------------------------------------------------
+
+#[test]
+fn empty_room_never_reaches_tiered_escalation() {
+    let mut s = scene_with(501);
+    s.add(Reflector::still(1.20, 0.5));
+    let mut rig = Rig::new(BreathBudEngine::new(EngineConfig::production()), s);
+    let mut escalated = false;
+    let mut max_tier = 0u8;
+    let mut saw_body = false;
+    let mut max_sqi = 0u8;
+    let mut last_state = SentinelState::Calibrating;
+    for _ in 0..rig.frames(300.0) {
+        let tel = rig.step();
+        max_tier = max_tier.max(tel.tier);
+        saw_body |= tel.body_present;
+        max_sqi = max_sqi.max(tel.sqi);
+        last_state = tel.state;
+        if tel.state == SentinelState::TieredEscalation {
+            escalated = true;
+        }
+    }
+    assert!(
+        !escalated,
+        "empty room reached TieredEscalation (tier {max_tier}, body_present ever {saw_body}, max sqi {max_sqi}, last state {last_state:?})"
+    );
+    assert!(!saw_body, "a still reflector in an empty room must not read as a body");
+}
+
+// ---------------------------------------------------------------------------
+// 10c. Shallow breather sweep: a real body must still escalate on a hold
+// ---------------------------------------------------------------------------
+
+struct HoldCase {
+    hold_s: f32,
+    max_score: f32,
+    score_at_hold: f32,
+    body_ever: bool,
+    body_at_hold: bool,
+    max_p2p: f32,
+}
+
+fn run_hold_case(amp_mm: f32, range_m: f32, noise: f32, seed: u64) -> HoldCase {
+    let mut s = Scene::new(FRAME_N, FS, seed);
+    s.noise = noise;
+    let chest = s.add(Reflector::breathing(range_m, 0.5, 14.0, amp_mm * 0.001));
+    let mut rig = Rig::new(BreathBudEngine::new(EngineConfig::default()), s);
+    let mut max_score = 0.0f32;
+    let mut body_ever = false;
+    let mut body_at_hold = false;
+    let mut max_p2p = 0.0f32;
+    for _ in 0..rig.frames(120.0) {
+        let tel = rig.step();
+        body_ever |= tel.body_present;
+        body_at_hold = tel.body_present;
+        max_p2p = max_p2p.max(tel.p2p_mm);
+        max_score = max_score.max(rig.eng.debug_lock().1);
+    }
+    let score_at_hold = rig.eng.debug_lock().1;
+    rig.scene.reflectors[chest].motion = Motion::Static;
+    let mut hold_s = f32::INFINITY;
+    for i in 0..rig.frames(30.0) {
+        let tel = rig.step();
+        max_score = max_score.max(rig.eng.debug_lock().1);
+        if tel.state == SentinelState::TieredEscalation {
+            hold_s = (i + 1) as f32 * rig.dt;
+            break;
+        }
+    }
+    HoldCase {
+        hold_s,
+        max_score,
+        score_at_hold,
+        body_ever,
+        body_at_hold,
+        max_p2p,
+    }
+}
+
+#[test]
+fn shallow_breath_holds_escalate_in_production_config() {
+    let _guard = CPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cases = Vec::new();
+    for amp in [1.0f32, 2.0, 3.0, 5.0, 8.0] {
+        for range in [0.6f32, 1.0] {
+            for noise in [0.001f32, 0.01] {
+                for seed in [11u64, 29] {
+                    cases.push((amp, range, noise, seed));
+                }
+            }
+        }
+    }
+    let nthreads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(8);
+    let chunk = (cases.len() + nthreads - 1) / nthreads;
+    let results: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = cases
+            .chunks(chunk)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|&(amp, range, noise, seed)| {
+                            let r = run_hold_case(amp, range, noise, seed);
+                            (amp, range, noise, seed, r)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect()
+    });
+    let mut failed = 0usize;
+    println!("amp_mm range_m noise seed  hold_s  max_score  score_at_hold  body_ever  body_at_hold  max_p2p  result");
+    for (amp, range, noise, seed, c) in results {
+        let pass = c.hold_s <= 25.0;
+        if !pass {
+            failed += 1;
+        }
+        println!(
+            "{amp:>6.1} {range:>7.1} {noise:>5.3} {seed:>4}  {:>6.2}  {:>9.3}  {:>13.3}  {:>9}  {:>12}  {:>7.2}  {}",
+            if c.hold_s.is_finite() { c.hold_s } else { 99.0 },
+            c.max_score,
+            c.score_at_hold,
+            c.body_ever,
+            c.body_at_hold,
+            c.max_p2p,
+            if pass { "PASS" } else { "FAIL" }
+        );
+    }
+    assert_eq!(failed, 0, "{failed} shallow breath-hold cases did not escalate within 25 s");
+}
+
+// ---------------------------------------------------------------------------
+// 10d. Empty-room variants: higher noise and nearer still reflectors
+// ---------------------------------------------------------------------------
+
+#[test]
+fn empty_room_variants_never_escalate() {
+    let _guard = CPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cases = Vec::new();
+    for range in [0.6f32, 1.0, 1.2] {
+        for noise in [0.001f32, 0.01, 0.03] {
+            for seed in [501u64, 777] {
+                cases.push((range, noise, seed));
+            }
+        }
+    }
+    let nthreads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(8);
+    let chunk = (cases.len() + nthreads - 1) / nthreads;
+    let results: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = cases
+            .chunks(chunk)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|&(range, noise, seed)| {
+                            let mut s = Scene::new(FRAME_N, FS, seed);
+                            s.noise = noise;
+                            s.add(Reflector::still(range, 0.5));
+                            let mut rig = Rig::new(
+                                BreathBudEngine::new(EngineConfig::default()),
+                                s,
+                            );
+                            let mut escalated = false;
+                            let mut saw_body = false;
+                            let mut max_score = 0.0f32;
+                            for _ in 0..rig.frames(300.0) {
+                                let tel = rig.step();
+                                saw_body |= tel.body_present;
+                                max_score = max_score.max(rig.eng.debug_lock().1);
+                                if tel.state == SentinelState::TieredEscalation {
+                                    escalated = true;
+                                }
+                            }
+                            (range, noise, seed, escalated, saw_body, max_score)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect()
+    });
+    let mut failed = 0usize;
+    println!("range_m noise seed  escalated  body_ever  max_score  result");
+    for (range, noise, seed, escalated, saw_body, max_score) in results {
+        let pass = !escalated && !saw_body;
+        if !pass {
+            failed += 1;
+        }
+        println!(
+            "{range:>7.1} {noise:>5.3} {seed:>4}  {:>9}  {:>9}  {:>9.3}  {}",
+            escalated,
+            saw_body,
+            max_score,
+            if pass { "PASS" } else { "FAIL" }
+        );
+    }
+    assert_eq!(failed, 0, "{failed} empty-room cases escalated or saw a body");
+}
+
+#[test]
+fn weak_chest_motion_reports_a_weak_signal() {
+    let (mut rig, _) = breathing_rig(701, EngineConfig::default(), 6.0, 0.0005);
+    rig.run(10.0);
+    let mut saw_weak = false;
+    for _ in 0..rig.frames(40.0) {
+        let tel = rig.step();
+        if tel.state == SentinelState::Monitoring && tel.bpm == 0.0 && tel.sqi <= 34 {
+            saw_weak = true;
+        }
+    }
+    assert!(saw_weak, "weak motion never reported a weak signal");
+}
+
+// ---------------------------------------------------------------------------
 // 11. Frame compute budget (< 2.0 ms of the 21.33 ms frame)
 // ---------------------------------------------------------------------------
 
 #[test]
 fn frame_compute_budget() {
+    let _guard = CPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (mut rig, _) = breathing_rig(77, EngineConfig::default(), 14.0, 0.008);
     for _ in 0..200 {
         let _ = rig.step();

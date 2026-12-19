@@ -164,6 +164,8 @@ pub struct SentinelInput {
     /// true when the background moved enough for the 2-factor exit signature.
     pub exit_signature: bool,
     pub sqi: u8,
+    /// The engine confirmed a body in bed (echo plus breath or motion).
+    pub body_present: bool,
     pub muted: bool,
     pub occluded: bool,
     pub route_hijack: bool,
@@ -333,11 +335,11 @@ impl Sentinel {
             SentinelState::Monitoring => {
                 if input.motion > 0.0 || input.exit_signature {
                     event = self.enter(SentinelState::MotionPause, Event::MotionPause);
-                } else if input.apnea_s >= self.timings.apnea_s {
+                } else if input.body_present && input.apnea_s >= self.timings.apnea_s {
                     self.escalate_elapsed = self.timings.tier1_s;
                     self.tier = 1;
                     event = self.enter(SentinelState::TieredEscalation, Event::Tier1);
-                } else {
+                } else if input.body_present {
                     // bradypnea / tachypnea fusion windows
                     let brady_thresh = if input.brady_bpm > 0.0 { input.brady_bpm } else { 8.0 };
                     if input.bpm > 0.5 && input.bpm < brady_thresh {
@@ -380,13 +382,17 @@ impl Sentinel {
                     } else {
                         self.cpap_leak_latched = false;
                     }
+                } else {
+                    // No confirmed body: never escalate on a quiet room.
+                    self.t_brady = 0.0;
+                    self.t_tachy = 0.0;
                 }
             }
             SentinelState::MotionPause => {
                 if input.exit_signature {
                     self.fall_timer_left = self.timings.fall_timer_s;
                     event = self.enter(SentinelState::BedEmpty, Event::BedEmpty);
-                } else if input.apnea_s >= self.timings.apnea_s {
+                } else if input.body_present && input.apnea_s >= self.timings.apnea_s {
                     self.escalate_elapsed = self.timings.tier1_s;
                     self.tier = 1;
                     event = self.enter(SentinelState::TieredEscalation, Event::Tier1);
@@ -509,6 +515,7 @@ mod tests {
             dt: 1.0 / 46.875,
             sqi: 80,
             bpm: 14.0,
+            body_present: true,
             ..Default::default()
         }
     }
