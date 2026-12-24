@@ -2,6 +2,18 @@
 
 All notable changes to BreathBud are documented in this file.
 
+## [1.0.3] - 2026-12-16
+
+Release-prep hardening: version bump across all stacks, bench suite restored, CI gates green, and unused Android location permissions removed.
+
+### Fixed
+- **Core DSP:** reverted a broken mid-flight `BinLock`/refactor that regressed range-lock bin selection (wrong 68 cm lock vs 60 cm) and zeroed BPM on white-noise/tremor scenes; all 63 Rust workspace tests green again.
+- **Bench:** restored deleted `bench/` suite (`evaluate_suite.py`, `test_dsp.py`, `sonar_bench.py`, `HARDWARE_TEST_RUNBOOK.md`, scorecard) — CI `privacy-audit` (0 findings) and `pytest` (36 tests) pass.
+- **Android:** removed unused `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` permissions (no location API is called); `versionCode` 13 / `versionName` 1.0.3.
+
+### Changed
+- All stacks versioned `1.0.3`: `VERSION`, `breathbud-core/wasm/ffi` crates, `web`, `cloudflare-worker`, `hear-service`, Android app.
+
 ## [1.0.2] - 2026-12-15
 
 Audit follow-up release: shared core fixes across Rust, web, Android, relay and HeAR. No ABI change (WASM ABI 4, FFI ABI 5, 40-field telemetry).
