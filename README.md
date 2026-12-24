@@ -1,4 +1,4 @@
-# BreathBud (`v1.0.2`)
+# BreathBud (`v1.0.3`)
 
 [![BreathBud CI](https://github.com/harsh020508/breath-bud/actions/workflows/ci.yml/badge.svg)](https://github.com/harsh020508/breath-bud/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/harsh020508/breath-bud?display_name=tag)](https://github.com/harsh020508/breath-bud/releases)
@@ -32,11 +32,34 @@ BreathBud turns a bedside smartphone or laptop into a continuous active-sonar + 
    - **Tier 2:** Alarm-stream siren bypassing Silent/DND (restores volume on cancel).
    - **Tier 3:** 30-second breathing waveform PNG + scalar alert via Cloudflare Worker (`cloudflare-worker/`), Web Push (VAPID), `ntfy.sh`, Telegram (photo with text fallback on Android), Supabase Realtime (`supabase/`), and offline cellular `SmsManager` (Android) cascading Caregiver #1 → #2.
 
-### Deviations & Known Limits (v1.0.2)
+### Production Readiness (v1.0.3)
+
+All automated gates pass on `main`:
+
+| Gate | Result |
+|---|---|
+| Rust workspace tests (`cargo test --workspace --release`) | 63 passed, 0 failed |
+| WASM build (`wasm32-unknown-unknown --release`) | OK |
+| Python bench + HeAR service tests (`pytest`) | 36 passed |
+| Zero-audio-storage privacy audit | PASS, 0 findings |
+| Web PWA `typecheck` + `vitest` + `vite build` | 111 tests passed, build OK |
+| Cloudflare Worker `typecheck` + `vitest` | 41 tests passed |
+
+**What still needs real-device verification (not run in CI):**
+- Phone echo-lag and overnight soak on real iOS/Android
+- Audible siren/TTS with screen locked and Bluetooth off
+- Movement cancel on device
+- Live HeAR call with consent
+- Real push to a caregiver phone
+
+See [bench/HARDWARE_TEST_RUNBOOK.md](bench/HARDWARE_TEST_RUNBOOK.md) and record trials with `evaluate_suite.py --live-checklist`.
+
+### Deviations & Known Limits
 - **Echo lag** is searched at runtime over 1–7 frames during calibration and re-searched if the score drops; it is not calibrated by a dedicated user step.
 - **`k0` anchor** stays in the 0–20 cm direct-path window and is `-1` while unlocked.
 - **Web route guard** uses `setSinkId` where supported; otherwise it can only list devices. **Android** requests the speaker with `setSpeakerphoneOn(true)` (no per-app force for media) and logs a warning when a Bluetooth/headset output is connected.
-- **Manual gates not run on CI:** phone echo-lag and overnight soak on real iOS/Android, audible siren/TTS with screen locked and Bluetooth off, movement cancel on device, live HeAR call with consent, and real push to a caregiver phone.
+- **Android permissions:** `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` were removed — no location API is called anywhere; GPS data in alerts is only ever optional and supplied externally.
+- **Bench suite restored:** `bench/` (`evaluate_suite.py`, `test_dsp.py`, `sonar_bench.py`, runbook, scorecard) is back in the repo and wired into CI (`privacy-audit`) and release artifacts (`automated_scorecard.md`).
 - **ABI unchanged:** WASM ABI 4, FFI ABI 5, telemetry 40 fields.
 
 ---
@@ -56,14 +79,14 @@ Prebuilt artifacts for every tagged version are published on [**GitHub Releases*
 
 | Directory | Version | Purpose |
 |---|---|---|
-| [`crates/breathbud-core`](crates/breathbud-core) | `1.0.2` | Pure-Rust DSP & 6-state sentinel (`wasm32`-clean, 0 heap allocs/frame) |
-| [`crates/breathbud-wasm`](crates/breathbud-wasm) | `1.0.2` | Zero-glue `extern "C"` WASM ABI for the Web AudioWorklet |
-| [`crates/breathbud-ffi`](crates/breathbud-ffi) | `1.0.2` | Zero-allocation C-ABI + header (`bb_ffi_prime_tx` etc.) for Android Oboe/JNI |
-| [`web/`](web) | `1.0.2` | React 18 + Vite 6 + TypeScript PWA (OLED Night Clock, Engineering Dashboard, Watch/Report views) |
-| [`android/`](android) | `1.0.2` (`versionCode 12`) | Native Android Kotlin + Jetpack Compose + Google Oboe C++ Foreground Service app |
-| [`cloudflare-worker/`](cloudflare-worker) | `1.0.2` | Stateless alert relay (VAPID Web Push, `ntfy.sh`, Telegram) |
+| [`crates/breathbud-core`](crates/breathbud-core) | `1.0.3` | Pure-Rust DSP & 6-state sentinel (`wasm32`-clean, 0 heap allocs/frame) |
+| [`crates/breathbud-wasm`](crates/breathbud-wasm) | `1.0.3` | Zero-glue `extern "C"` WASM ABI for the Web AudioWorklet |
+| [`crates/breathbud-ffi`](crates/breathbud-ffi) | `1.0.3` | Zero-allocation C-ABI + header (`bb_ffi_prime_tx` etc.) for Android Oboe/JNI |
+| [`web/`](web) | `1.0.3` | React 18 + Vite 6 + TypeScript PWA (OLED Night Clock, Engineering Dashboard, Watch/Report views) |
+| [`android/`](android) | `1.0.3` (`versionCode 13`) | Native Android Kotlin + Jetpack Compose + Google Oboe C++ Foreground Service app |
+| [`cloudflare-worker/`](cloudflare-worker) | `1.0.3` | Stateless alert relay (VAPID Web Push, `ntfy.sh`, Telegram) |
 | [`supabase/`](supabase) | — | Postgres + RLS migrations (`001_init.sql`, `002_relax_share_token.sql`, `003_guard_ack_alert.sql`) |
-| [`hear-service/`](hear-service) | `1.0.2` | Optional stateless FastAPI `Google HeAR` verifier (`POST /verify-audio`) |
+| [`hear-service/`](hear-service) | `1.0.3` | Optional stateless FastAPI `Google HeAR` verifier (`POST /verify-audio`) |
 | [`ml-offline/`](ml-offline) | — | Offline Coswara + ICBHI 2017 linear-head trainer for `hear-service/` |
 | [`bench/`](bench) | — | Stage 1 acoustic bench, Stage 7 9-gate validation suite & hardware runbook |
 
@@ -116,6 +139,14 @@ To sign release APKs locally, copy `android/keystore.properties.example` to `and
 3. **Cloudflare Pages (`web/`):** Deploy `web/dist` with env vars `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_WORKER_URL`, `VITE_VAPID_PUBLIC_KEY` (optional `VITE_HEAR_ENDPOINT` and `VITE_HEAR_TOKEN`).
    **HeAR service:** set `HEAR_SHARED_SECRET` to require the `X-Hear-Token` header; leave it unset to keep the endpoint open.
 4. **Physical Hardware Test:** Follow [bench/HARDWARE_TEST_RUNBOOK.md](bench/HARDWARE_TEST_RUNBOOK.md) and record trials with `evaluate_suite.py --live-checklist`.
+
+### Cutting a release
+
+All stacks are versioned together (`VERSION`, 3 Rust crates, `web`, `cloudflare-worker`, `hear-service`, Android `versionName`/`versionCode`). To cut a release:
+
+1. Bump `VERSION` and every `version`/`versionName` field to the new tag (e.g. `1.0.4`).
+2. Add a `[1.0.4]` section to `CHANGELOG.md`.
+3. Commit, tag `v1.0.4`, and push — the `release.yml` GitHub Action builds the PWA bundle, Android APKs (debug sideload + release ABI splits + universal), `breathbud_ffi.h`, `SHA256SUMS.txt`, and `automated_scorecard.md`, then creates the GitHub Release.
 
 ---
 
